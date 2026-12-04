@@ -29,6 +29,7 @@ This repository contains the backend service (Gin), the admin console and user-w
 | [Build & Deployment](docs/DEPLOYMENT.md) | Build, production rollout, migration rollback, fork checklist |
 | [Operations](docs/OPERATIONS.md) | Health checks, monitoring and alerting, logging, backup, credentials, troubleshooting, DNS hijack diagnosis |
 | [Console Completion](docs/CONSOLE-COMPLETION.md) | Module coverage aligned with gopherforge, and how it was verified |
+| [3FS Storage Management](docs/FS3-STORAGE.md) | 3FS cluster onboarding, snapshots, pools, node/disk maintenance, inspections, APIs and deployment prerequisites |
 | [K8s Parity Ledger](porting/04-k8s-parity.md) | Item-by-item differences, decisions, and end-to-end checks against k8smanager (P01–P13, real terminals, shell history) |
 | [K8s/Machine Table DDL](porting/k8s-machine-schema-ddl.sql) | Full export of the 18 `biz_k8s_*` tables in the live `otechbase` schema |
 | [Upstream PR & Fork Sync](docs/PR-AND-SYNC-GUIDE.md) | How to open a PR upstream and how forks catch up |
@@ -46,9 +47,10 @@ Request paths:
 
 - Browser → Traefik (`techbase.<domain>`) → `/api`, `/health`, `/metrics` to `techbase`; everything else to `frontend`.
 - Browser (workspace K8s/machine pages) → `/api/v1` → `internal/api/k8s` → `internal/service/k8s`; Pod exec and SSH login bridge PTY byte streams after a WebSocket upgrade.
+- Browser (workspace 3FS pages) → `/api/v1/fs3` → `internal/api/fs3` → `internal/service/fs3` → `kubectl exec admin-cli-3fs -- admin_cli`; results are cached in `biz_fs3_*` snapshots.
 - AI agent → `POST /mcp` (Bearer JWT) → `mcpserver` → `internal/service` → PostgreSQL / Temporal / NATS.
 
-Data plane: PostgreSQL 16 (local compose) / 18.6 (production Pigsty), 67 business tables across 18 goose migrations — 18 of them `biz_k8s_*` for K8s and machine management — plus Redis (optional token revocation blacklist), NATS JetStream (domain events), and Temporal (workflow runtime).
+Data plane: PostgreSQL 16 (local compose) / 18.6 (production Pigsty), 78 business tables across 19 goose migrations — 18 of them `biz_k8s_*` for K8s and machine management, 11 `biz_fs3_*` for 3FS storage management — plus Redis (optional token revocation blacklist), NATS JetStream (domain events), and Temporal (workflow runtime).
 
 The K8s domain deliberately avoids `client-go`: REST calls go through a generic resource client over kubeconfig mTLS; Pod exec uses a minimal in-house RFC 6455 client against `v4.channel.k8s.io` (no SSH jump host), while machine SSH uses `x/crypto/ssh` PTYs. Both terminal paths negotiate size and render through xterm.js in the browser.
 
@@ -63,6 +65,7 @@ Every business response uses a uniform envelope — `{"returnInfo":{"returnCode"
 | **Deployment baselines** | Kubernetes ↔ kubeasz ↔ OS version mappings, 24 operating systems, compatibility matrix, deploy-wizard options, and a full create/edit/delete loop |
 | **Machine management** | Machine inventory, SSH probes, Fernet-managed passwords, host-waterline cache, assignment/unassignment, and a real SSH terminal |
 | **K8s governance and orchestration** | Dashboard and statistics snapshots, namespace authorization, operation/secret audits, Helm actions, deployment job state machine (dry-run / start / cancel / retry), batch delete |
+| **3FS storage management** | Cluster onboarding via `admin_cli` in Kubernetes, node/target/chain/disk snapshots, pool registration on chain tables, health checks and scored inspections, audit trail |
 | **Interactive terminals** | xterm.js + fit addon: binary frames preserve ANSI and non-UTF-8 bytes, bidirectional resize, no local echo; Pod starts `bash -i` so ArrowUp recalls history |
 | **Workflow orchestration** | Temporal-backed DSL designer (START / STEP / TIMER / CONDITION / HUMAN / END) with publish, dry run, run ledger, and human-approval signals |
 | **Organization and tenants** | Users, roles, permissions, and a menu resource tree; departments and positions; tenants and tenant packages, where the effective user limit is `min(tenant limit, package limit)` |
@@ -104,7 +107,7 @@ If you need a foundation that manages accounts and permissions, tenant quotas, a
 | **Porting and regression** | [`porting/`](porting), [`var/e2e/k8s-corpus/`](var/e2e/k8s-corpus) | Parity ledger against the reference site, 61 corpus cases with unified hash rules, live DDL export |
 | **Workflow** | [`pkg/temporalflow/`](pkg/temporalflow) | DSL parsing, interpretation, Temporal driver, human-task signals |
 | **Shared libraries** | [`pkg/`](pkg) | Error codes, logging, Redis, tokens, metrics, health checks, graceful shutdown, event bus, workflow wrappers |
-| **Migrations** | [`migrations/`](migrations) | Sequential goose migrations: 18 files, 67 tables (including 18 `biz_k8s_*`), applied automatically at startup |
+| **Migrations** | [`migrations/`](migrations) | Sequential goose migrations: 19 files, 78 tables (including 18 `biz_k8s_*` and 11 `biz_fs3_*`), applied automatically at startup |
 | **Ontology models** | [`models/`](models) | Seven-model YAML (M1/M2/M5/M6/MU) consumed by the ontology registry and seed flows |
 | **Frontend** | [`frontend/`](frontend) | React 19 + Ant Design 6 + Redux Toolkit + React Router 7 + Vite; `@xyflow/react` for the flow designer |
 | **Deployment** | [`docker-compose.yml`](docker-compose.yml), [`docker-compose.infra.yml`](docker-compose.infra.yml), [`Dockerfile`](Dockerfile) | Separate application stack (backend / frontend / MCP) and data stack (PG / Redis) |

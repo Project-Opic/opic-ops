@@ -1,0 +1,272 @@
+// Package fs3 —— 3FS 存储管理 HTTP 层：只做参数解析与响应装配。
+package fs3
+
+import (
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"gitcode.com/opic-ontology/opic-techbase/internal/api/common"
+	"gitcode.com/opic-ontology/opic-techbase/internal/middleware"
+	svc "gitcode.com/opic-ontology/opic-techbase/internal/service/fs3"
+)
+
+// Register 把 3FS 域接口挂到 /api/v1/fs3。
+func Register(v1 *gin.RouterGroup) {
+	authed := v1.Group("/fs3", middleware.LoginRequired())
+	write := v1.Group("/fs3", middleware.LoginRequired(), middleware.OperationAudit())
+	manage := func(h gin.HandlerFunc) []gin.HandlerFunc {
+		return []gin.HandlerFunc{middleware.RequirePermission("system:fs3:manage"), h}
+	}
+
+	authed.GET("/clusters", ClusterList)
+	authed.GET("/clusters/:id", ClusterGet)
+	authed.GET("/clusters/:id/overview", ClusterOverview)
+	authed.GET("/clusters/:id/nodes", NodeList)
+	authed.GET("/clusters/:id/disks", DiskList)
+	authed.GET("/clusters/:id/chains", ChainList)
+	authed.GET("/clusters/:id/chain-tables", ChainTableList)
+	authed.GET("/clusters/:id/targets", TargetList)
+	authed.GET("/clusters/:id/pools", PoolList)
+	authed.GET("/clusters/:id/metrics", MetricList)
+	authed.GET("/clusters/:id/audits", AuditList)
+	authed.GET("/clusters/:id/inspections", InspectionList)
+	authed.GET("/inspections/:id", InspectionGet)
+
+	write.POST("/clusters", manage(ClusterCreate)...)
+	write.PUT("/clusters/:id", manage(ClusterUpdate)...)
+	write.DELETE("/clusters/:id", manage(ClusterDelete)...)
+	write.POST("/clusters/:id/test", manage(ClusterTest)...)
+	write.POST("/clusters/:id/sync", manage(ClusterSync)...)
+	write.POST("/clusters/:id/nodes/:nodeId/action", manage(NodeAction)...)
+	write.POST("/clusters/:id/targets/:targetId/action", manage(TargetAction)...)
+	write.POST("/clusters/:id/pools", manage(PoolCreate)...)
+	write.PUT("/pools/:id", manage(PoolUpdate)...)
+	write.DELETE("/pools/:id", manage(PoolDelete)...)
+	write.POST("/clusters/:id/inspections", manage(InspectionRun)...)
+}
+
+func ClusterList(c *gin.Context) {
+	page, size := common.PageOf(c)
+	row, err := svc.ListClusters(page, size, strings.TrimSpace(c.Query("q")))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func ClusterGet(c *gin.Context) {
+	row, err := svc.GetCluster(common.PathID(c, "id"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func ClusterCreate(c *gin.Context) {
+	row, err := svc.CreateCluster(common.BindJSON(c), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func ClusterUpdate(c *gin.Context) {
+	row, err := svc.UpdateCluster(common.PathID(c, "id"), common.BindJSON(c), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func ClusterDelete(c *gin.Context) {
+	if err := svc.DeleteCluster(common.PathID(c, "id")); err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, nil, "")
+}
+
+func ClusterTest(c *gin.Context) {
+	row, err := svc.TestCluster(common.PathID(c, "id"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func ClusterSync(c *gin.Context) {
+	row, err := svc.SyncCluster(common.PathID(c, "id"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func ClusterOverview(c *gin.Context) {
+	refresh := c.Query("refresh") == "1" || c.Query("refresh") == "true"
+	row, err := svc.Overview(common.PathID(c, "id"), refresh)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func NodeList(c *gin.Context) {
+	row, err := svc.ListNodes(common.PathID(c, "id"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func DiskList(c *gin.Context) {
+	row, err := svc.ListDisks(common.PathID(c, "id"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func ChainList(c *gin.Context) {
+	row, err := svc.ListChains(common.PathID(c, "id"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func ChainTableList(c *gin.Context) {
+	row, err := svc.ListChainTables(common.PathID(c, "id"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func TargetList(c *gin.Context) {
+	page, size := common.PageOf(c)
+	row, err := svc.ListTargets(common.PathID(c, "id"), page, size, c.Query("node_id"), c.Query("state"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func PoolList(c *gin.Context) {
+	page, size := common.PageOf(c)
+	row, err := svc.ListPools(common.PathID(c, "id"), page, size)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func PoolCreate(c *gin.Context) {
+	row, err := svc.CreatePool(common.PathID(c, "id"), common.BindJSON(c), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func PoolUpdate(c *gin.Context) {
+	row, err := svc.UpdatePool(common.PathID(c, "id"), common.BindJSON(c), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func PoolDelete(c *gin.Context) {
+	if err := svc.DeletePool(common.PathID(c, "id")); err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, nil, "")
+}
+
+func MetricList(c *gin.Context) {
+	row, err := svc.ListMetrics(common.PathID(c, "id"), 120)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func AuditList(c *gin.Context) {
+	row, err := svc.ListAudit(common.PathID(c, "id"), 100)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func InspectionList(c *gin.Context) {
+	page, size := common.PageOf(c)
+	row, err := svc.ListInspections(common.PathID(c, "id"), page, size, c.Query("status"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func InspectionGet(c *gin.Context) {
+	row, err := svc.GetInspection(common.PathID(c, "id"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func InspectionRun(c *gin.Context) {
+	body := common.BindJSON(c)
+	row, err := svc.RunInspection(common.PathID(c, "id"), common.Trim(body["name"]), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func NodeAction(c *gin.Context) {
+	body := common.BindJSON(c)
+	row, err := svc.NodeAction(common.PathID(c, "id"), c.Param("nodeId"),
+		common.Trim(body["action"]), common.Trim(body["payload"]), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func TargetAction(c *gin.Context) {
+	body := common.BindJSON(c)
+	force := common.Trim(body["force"]) == "true" || common.Trim(body["force"]) == "1"
+	row, err := svc.TargetAction(common.PathID(c, "id"), c.Param("targetId"),
+		common.Trim(body["action"]), common.UserOf(c).Username, force)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}

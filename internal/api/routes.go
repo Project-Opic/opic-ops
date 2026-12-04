@@ -10,6 +10,7 @@ import (
 	"gitcode.com/opic-ontology/opic-techbase/internal/api/auth"
 	"gitcode.com/opic-ontology/opic-techbase/internal/api/business"
 	k8sapi "gitcode.com/opic-ontology/opic-techbase/internal/api/k8s"
+	fs3api "gitcode.com/opic-ontology/opic-techbase/internal/api/fs3"
 	"gitcode.com/opic-ontology/opic-techbase/internal/api/flow"
 	"gitcode.com/opic-ontology/opic-techbase/internal/api/meta"
 	"gitcode.com/opic-ontology/opic-techbase/internal/api/system"
@@ -295,4 +296,5 @@ func SetupRoutes(r *gin.Engine) {
 	v1 := r.Group("/api/v1")
 	k8sapi.Register(v1)
 	k8sapi.RegisterTerminalRoutes(v1)
+	fs3api.Register(v1)
 }

@@ -39,6 +39,8 @@ import {
   CloudServerOutlined,
   DashboardOutlined,
   DesktopOutlined,
+  DatabaseOutlined,
+  HddOutlined,
 } from '@ant-design/icons'
 import { useSelector } from 'react-redux'
 import { authApi, type MenuItem } from '../api/auth'
@@ -192,6 +194,24 @@ const WORKBENCH_MACHINE_MENU: AntdMenuItem = {
   ],
 }
 
+/**
+ * 3FS 存储管理：与 K8s 管理同级的独立顶层菜单。
+ * 集群纳管 → 存储池 / 节点 / 磁盘维护 → 巡检闭环。
+ */
+const WORKBENCH_FS3_MENU: AntdMenuItem = {
+  key: 'dir-fs3-workbench',
+  icon: <DatabaseOutlined />,
+  label: '3FS 存储管理',
+  children: [
+    { key: '/fs3/dashboard', icon: <DashboardOutlined />, label: '总览' },
+    { key: '/fs3/clusters', icon: <CloudServerOutlined />, label: '集群接入' },
+    { key: '/fs3/pools', icon: <FolderOutlined />, label: '存储池' },
+    { key: '/fs3/nodes', icon: <DeploymentUnitOutlined />, label: '节点管理' },
+    { key: '/fs3/disks', icon: <HddOutlined />, label: '磁盘管理' },
+    { key: '/fs3/inspections', icon: <SafetyOutlined />, label: '巡检中心' },
+  ],
+}
+
 /** 工作台固定菜单的页签标题（不在后端 menus 的 labelMap 里） */
 const WORKBENCH_FIXED_LABELS: Record<string, string> = {
   '/k8s/dashboard': '总览',
@@ -212,6 +232,12 @@ const WORKBENCH_FIXED_LABELS: Record<string, string> = {
   '/k8s/statistics': '资源统计',
   '/k8s/audit': '操作审计',
   '/machines/servers': '机器列表',
+  '/fs3/dashboard': '3FS 总览',
+  '/fs3/clusters': '3FS 集群接入',
+  '/fs3/pools': '3FS 存储池',
+  '/fs3/nodes': '3FS 节点管理',
+  '/fs3/disks': '3FS 磁盘管理',
+  '/fs3/inspections': '3FS 巡检中心',
 }
 
 function collectLabels(menus: MenuItem[], map: Map<string, string>) {
@@ -325,7 +351,7 @@ function WorkbenchShell() {
   ]
 
   const menuItems = useMemo(
-    () => [...buildMenuItems(filterWorkbenchMenus(menus)), WORKBENCH_DASHBOARD_MENU, WORKBENCH_K8S_MENU, WORKBENCH_MACHINE_MENU],
+    () => [...buildMenuItems(filterWorkbenchMenus(menus)), WORKBENCH_DASHBOARD_MENU, WORKBENCH_K8S_MENU, WORKBENCH_FS3_MENU, WORKBENCH_MACHINE_MENU],
     [menus],
   )
 
