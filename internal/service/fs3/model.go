@@ -111,7 +111,8 @@ func cipher() *k8s.SecretCipher {
 	return c
 }
 
-const clusterColumns = `id, COALESCE(organization_id,0) AS organization_id, name, cluster_id, k8s_context,
+const clusterColumns = `id, COALESCE(organization_id,0) AS organization_id, COALESCE(k8s_cluster_id,0) AS k8s_cluster_id,
+ name, cluster_id, k8s_context,
  namespace, mgmtd_address, admin_pod, admin_config, kubeconfig_path, kubeconfig_encrypted,
  status, last_test_status, last_test_message, COALESCE(last_tested_at,'') AS last_tested_at,
  COALESCE(last_synced_at,'') AS last_synced_at, node_count, storage_node_count, target_count,
@@ -122,6 +123,7 @@ func scanCluster(m map[string]any) map[string]any {
 	out := map[string]any{
 		"id":                   intOf(m["id"]),
 		"organization_id":      intOf(m["organization_id"]),
+		"k8s_cluster_id":       intOf(m["k8s_cluster_id"]),
 		"name":                 strOf(m["name"]),
 		"cluster_id":           strOf(m["cluster_id"]),
 		"k8s_context":          strOf(m["k8s_context"]),
@@ -244,11 +246,12 @@ func CreateCluster(data map[string]any, _ string) (map[string]any, error) {
 	if kubeconfigPath == "" && encrypted == "" {
 		kubeconfigPath = "/run/3fs/kubeconfig"
 	}
+	k8sClusterID := intOf(data["k8s_cluster_id"])
 	id, err := store.Exec(nil, `INSERT INTO biz_fs3_cluster
-		(organization_id, name, cluster_id, k8s_context, namespace, mgmtd_address, admin_pod, admin_config,
+		(organization_id, k8s_cluster_id, name, cluster_id, k8s_context, namespace, mgmtd_address, admin_pod, admin_config,
 		 kubeconfig_path, kubeconfig_encrypted, status, remark)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'configured',$11)`,
-		intOf(data["organization_id"]), name, clusterID, strOf(data["k8s_context"]), namespace,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'configured',$12)`,
+		intOf(data["organization_id"]), k8sClusterID, name, clusterID, strOf(data["k8s_context"]), namespace,
 		strOf(data["mgmtd_address"]), adminPod, adminConfig, kubeconfigPath, encrypted, strOf(data["remark"]))
 	if err != nil {
 		return nil, err
@@ -289,15 +292,17 @@ func UpdateCluster(id int64, data map[string]any, _ string) (map[string]any, err
 		}
 		return fallback
 	}
+	k8sClusterID := intOrDefault(data["k8s_cluster_id"], intOf(cur["k8s_cluster_id"]))
 	_, err = store.Exec(nil, `UPDATE biz_fs3_cluster SET
 		name=$1, cluster_id=$2, k8s_context=$3, namespace=$4, mgmtd_address=$5, admin_pod=$6,
-		admin_config=$7, kubeconfig_path=$8, kubeconfig_encrypted=$9, remark=$10,
+		admin_config=$7, kubeconfig_path=$8, kubeconfig_encrypted=$9, remark=$10, k8s_cluster_id=$11,
 		updated_at=to_char(now(),'YYYY-MM-DD HH24:MI:SS')
-		WHERE id=$11`,
+		WHERE id=$12`,
 		name, set("cluster_id", strOf(cur["cluster_id"])), set("k8s_context", strOf(cur["k8s_context"])),
 		set("namespace", strOf(cur["namespace"])), set("mgmtd_address", strOf(cur["mgmtd_address"])),
 		set("admin_pod", strOf(cur["admin_pod"])), set("admin_config", strOf(cur["admin_config"])),
-		set("kubeconfig_path", strOf(cur["kubeconfig_path"])), encrypted, set("remark", strOf(cur["remark"])), id)
+		set("kubeconfig_path", strOf(cur["kubeconfig_path"])), encrypted, set("remark", strOf(cur["remark"])),
+		k8sClusterID, id)
 	if err != nil {
 		return nil, err
 	}

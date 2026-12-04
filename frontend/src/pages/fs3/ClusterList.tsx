@@ -1,23 +1,23 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, Card, Form, Input, Modal, Popconfirm, Space, Table, Tag, message } from 'antd'
-import { ApiOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Button, Card, Descriptions, Modal, Space, Table, Tag, message } from 'antd'
+import { ApiOutlined, ArrowRightOutlined, CloudServerOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
-import { fs3Api, type Fs3Cluster } from '../../api/fs3'
-import { HealthTag } from './common'
+import { useNavigate } from 'react-router-dom'
+import { fs3Api, type Fs3DetectResult, type Fs3K8sCluster } from '../../api/fs3'
 
 export default function Fs3ClusterList() {
-  const [rows, setRows] = useState<Fs3Cluster[]>([])
+  const navigate = useNavigate()
+  const [rows, setRows] = useState<Fs3K8sCluster[]>([])
   const [loading, setLoading] = useState(false)
-  const [open, setOpen] = useState(false)
-  const [editing, setEditing] = useState<Fs3Cluster | null>(null)
-  const [running, setRunning] = useState<string>('')
-  const [form] = Form.useForm()
+  const [detecting, setDetecting] = useState<number | null>(null)
+  const [detectResult, setDetectResult] = useState<Fs3DetectResult | null>(null)
+  const [onboarding, setOnboarding] = useState<number | null>(null)
   const [messageApi, holder] = message.useMessage()
 
   const reload = useCallback(async () => {
     setLoading(true)
     try {
-      const r = await fs3Api.clusters({ page: 1, size: 200 })
+      const r = await fs3Api.k8sClusters({ page: 1, size: 200 })
       setRows(r.list)
     } finally {
       setLoading(false)
@@ -28,84 +28,70 @@ export default function Fs3ClusterList() {
     void reload()
   }, [reload])
 
-  const openEdit = (row?: Fs3Cluster) => {
-    setEditing(row || null)
-    form.resetFields()
-    if (row) {
-      form.setFieldsValue({
-        name: row.name,
-        cluster_id: row.cluster_id,
-        namespace: row.namespace,
-        admin_pod: row.admin_pod,
-        admin_config: row.admin_config,
-        mgmtd_address: row.mgmtd_address,
-        kubeconfig_path: row.kubeconfig_path,
-        remark: row.remark,
-      })
-    } else {
-      form.setFieldsValue({ cluster_id: 'containerized', namespace: '3fs', admin_pod: 'admin-cli-3fs', admin_config: '/etc/3fs/admin_cli.toml', kubeconfig_path: '/run/3fs/kubeconfig' })
-    }
-    setOpen(true)
-  }
-
-  const submit = async () => {
-    const values = await form.validateFields()
+  const handleDetect = async (row: Fs3K8sCluster) => {
+    setDetecting(row.id)
     try {
-      if (editing) await fs3Api.updateCluster(editing.id, values)
-      else await fs3Api.createCluster(values)
-      messageApi.success(editing ? '集群已更新' : '集群已纳管')
-      setOpen(false)
-      void reload()
-    } catch (e) {
-      messageApi.error(e instanceof Error ? e.message : String(e))
-    }
-  }
-
-  const runAction = async (key: string, row: Fs3Cluster) => {
-    setRunning(`${key}-${row.id}`)
-    try {
-      if (key === 'test') {
-        const r: any = await fs3Api.testCluster(row.id)
-        messageApi.success(r?.message || '连接检测通过')
-      } else if (key === 'sync') {
-        await fs3Api.syncCluster(row.id)
-        messageApi.success('同步完成')
-      } else if (key === 'delete') {
-        await fs3Api.deleteCluster(row.id)
-        messageApi.success('已删除')
-      }
-      await reload()
+      const r = await fs3Api.detect3FS(row.id)
+      setDetectResult(r)
     } catch (e) {
       messageApi.error(e instanceof Error ? e.message : String(e))
     } finally {
-      setRunning('')
+      setDetecting(null)
     }
   }
 
-  const columns: ColumnsType<Fs3Cluster> = [
-    { title: '名称', dataIndex: 'name', width: 140 },
-    { title: '集群 ID', dataIndex: 'cluster_id', width: 120 },
-    { title: '命名空间', dataIndex: 'namespace', width: 90 },
-    { title: 'admin-cli Pod', dataIndex: 'admin_pod', width: 150 },
-    { title: 'Mgmtd', dataIndex: 'mgmtd_address', width: 210, ellipsis: true },
-    { title: '状态', dataIndex: 'status', width: 100, render: (v: string) => <HealthTag status={v} /> },
-    { title: '节点', dataIndex: 'node_count', width: 70 },
-    { title: '存储', dataIndex: 'storage_node_count', width: 70 },
-    { title: '目标', dataIndex: 'target_count', width: 70 },
-    { title: '链', dataIndex: 'chain_count', width: 70 },
-    { title: '最后同步', dataIndex: 'last_synced_at', width: 170, render: (v: string) => v || <Tag>未同步</Tag> },
+  const handleOnboard = async (k8sId: number) => {
+    setOnboarding(k8sId)
+    try {
+      const r = await fs3Api.onboard3FS(k8sId, {})
+      messageApi.success(`已纳管 3FS 集群：${r.name}`)
+      setDetectResult(null)
+      await reload()
+      // 跳转到总览
+      navigate(`/fs3/dashboard?cluster=${r.id}`)
+    } catch (e) {
+      messageApi.error(e instanceof Error ? e.message : String(e))
+    } finally {
+      setOnboarding(null)
+    }
+  }
+
+  const statusColor: Record<string, string> = {
+    available: 'success',
+    configured: 'processing',
+    unavailable: 'error',
+    deploying: 'warning',
+    disabled: 'default',
+    unconfigured: 'default',
+  }
+
+  const columns: ColumnsType<Fs3K8sCluster> = [
+    { title: 'K8s 集群', dataIndex: 'name', width: 160 },
+    { title: 'API Server', dataIndex: 'api_server', width: 240, ellipsis: true },
+    { title: '状态', dataIndex: 'status', width: 110, render: (v: string, r) => <Tag color={statusColor[v] || 'default'}>{r.status_display || v}</Tag> },
+    { title: 'K8s 版本', dataIndex: 'kube_version', width: 130 },
+    { title: '节点数', dataIndex: 'node_count', width: 90 },
+    {
+      title: '3FS 状态',
+      width: 140,
+      render: (_, r) => {
+        if (r.fs3_cluster_id > 0) return <Tag color="success">已纳管</Tag>
+        if (r.has_fs3) return <Tag color="warning">有 3FS / 未纳管</Tag>
+        return <Tag>未探测</Tag>
+      },
+    },
     {
       title: '操作',
-      width: 280,
+      width: 260,
       fixed: 'right',
       render: (_, row) => (
         <Space>
-          <Button size="small" icon={<ApiOutlined />} loading={running === `test-${row.id}`} onClick={() => runAction('test', row)}>检测</Button>
-          <Button size="small" icon={<ReloadOutlined />} loading={running === `sync-${row.id}`} onClick={() => runAction('sync', row)}>同步</Button>
-          <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)}>编辑</Button>
-          <Popconfirm title={`确认删除 ${row.name}？`} onConfirm={() => runAction('delete', row)}>
-            <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
-          </Popconfirm>
+          <Button size="small" icon={<ApiOutlined />} loading={detecting === row.id} onClick={() => handleDetect(row)}>探测</Button>
+          {row.fs3_cluster_id > 0 ? (
+            <Button size="small" type="primary" icon={<ArrowRightOutlined />} onClick={() => navigate(`/fs3/dashboard?cluster=${row.fs3_cluster_id}`)}>进入集群</Button>
+          ) : (
+            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => navigate(`/fs3/install/${row.id}`)}>安装向导</Button>
+          )}
         </Space>
       ),
     },
@@ -113,29 +99,59 @@ export default function Fs3ClusterList() {
 
   return (
     <Card
-      title="3FS 集群接入"
-      extra={<Space><Button icon={<ReloadOutlined />} onClick={reload} loading={loading}>刷新</Button><Button type="primary" icon={<PlusOutlined />} onClick={() => openEdit()}>纳管集群</Button></Space>}
+      title="3FS 存储纳管"
+      extra={
+        <Space>
+          <Button icon={<ReloadOutlined />} onClick={reload} loading={loading}>刷新</Button>
+        </Space>
+      }
     >
       {holder}
-      <Table rowKey="id" columns={columns} dataSource={rows} loading={loading} scroll={{ x: 1500 }} pagination={{ pageSize: 10 }} />
-      <Modal title={editing ? `编辑集群 · ${editing.name}` : '纳管 3FS 集群'} open={open} onCancel={() => setOpen(false)} onOk={submit} width={720} destroyOnClose>
-        <Form form={form} layout="vertical">
-          <Form.Item name="name" label="集群名称" rules={[{ required: true, message: '请输入集群名称' }]}><Input placeholder="ali3fs" /></Form.Item>
-          <Space style={{ width: '100%' }} size={16}>
-            <Form.Item name="cluster_id" label="3FS Cluster ID" style={{ width: 220 }}><Input placeholder="containerized" /></Form.Item>
-            <Form.Item name="namespace" label="Kubernetes 命名空间" style={{ width: 220 }}><Input placeholder="3fs" /></Form.Item>
-          </Space>
-          <Space style={{ width: '100%' }} size={16}>
-            <Form.Item name="admin_pod" label="admin-cli Pod" style={{ width: 220 }}><Input /></Form.Item>
-            <Form.Item name="admin_config" label="admin_cli 配置" style={{ width: 420 }}><Input /></Form.Item>
-          </Space>
-          <Form.Item name="mgmtd_address" label="Mgmtd 地址"><Input placeholder="RDMA://mgmtd-3fs:8000" /></Form.Item>
-          <Form.Item name="kubeconfig_path" label="KubeConfig 挂载路径"><Input placeholder="/run/3fs/kubeconfig" /></Form.Item>
-          <Form.Item name="kubeconfig" label="KubeConfig 内容（上传后加密存储；留空表示不修改）">
-            <Input.TextArea rows={5} placeholder="apiVersion: v1 ..." />
-          </Form.Item>
-          <Form.Item name="remark" label="备注"><Input.TextArea rows={2} /></Form.Item>
-        </Form>
+      <Table
+        rowKey="id"
+        columns={columns}
+        dataSource={rows}
+        loading={loading}
+        scroll={{ x: 1100 }}
+        pagination={{ pageSize: 10 }}
+      />
+      <Modal
+        title="3FS 探测结果"
+        open={!!detectResult}
+        onCancel={() => setDetectResult(null)}
+        footer={null}
+        width={640}
+      >
+        {detectResult && (
+          <>
+            <Descriptions bordered size="small" column={2}>
+              <Descriptions.Item label="命名空间">{detectResult.namespace}</Descriptions.Item>
+              <Descriptions.Item label="是否已安装">
+                {detectResult.installed ? <Tag color="success">已安装</Tag> : <Tag>未安装</Tag>}
+              </Descriptions.Item>
+              <Descriptions.Item label="命名空间存在">{detectResult.has_namespace ? '是' : '否'}</Descriptions.Item>
+              <Descriptions.Item label="Helm release">{detectResult.has_release ? '是' : '否'}</Descriptions.Item>
+              <Descriptions.Item label="admin-cli 就绪">{detectResult.admin_running ? '是' : '否'}</Descriptions.Item>
+              <Descriptions.Item label="mgmtd svc">{detectResult.has_mgmtd ? '是' : '否'}</Descriptions.Item>
+              <Descriptions.Item label="Pod 状态">{detectResult.pod_running}/{detectResult.pod_total} Running</Descriptions.Item>
+              <Descriptions.Item label="Mgmtd 地址">{detectResult.mgmtd_address}</Descriptions.Item>
+            </Descriptions>
+            <div style={{ marginTop: 16 }}>
+              <Space>
+                {detectResult.installed ? (
+                  <Button type="primary" icon={<CloudServerOutlined />} loading={onboarding === detectResult.k8s_cluster_id} onClick={() => handleOnboard(detectResult.k8s_cluster_id)}>
+                    纳管 3FS
+                  </Button>
+                ) : (
+                  <Button type="primary" icon={<PlusOutlined />} onClick={() => { setDetectResult(null); navigate(`/fs3/install/${detectResult.k8s_cluster_id}`) }}>
+                    进入安装向导
+                  </Button>
+                )}
+                <Button onClick={() => setDetectResult(null)}>关闭</Button>
+              </Space>
+            </div>
+          </>
+        )}
       </Modal>
     </Card>
   )

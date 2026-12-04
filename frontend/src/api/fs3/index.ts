@@ -3,6 +3,7 @@ import { http, type PageResult } from '../request'
 export interface Fs3Cluster {
   id: number
   organization_id: number
+  k8s_cluster_id: number
   name: string
   cluster_id: string
   k8s_context: string
@@ -25,6 +26,72 @@ export interface Fs3Cluster {
   total_capacity_bytes: number
   used_capacity_bytes: number
   remark: string
+  created_at: string
+  updated_at: string
+}
+
+export interface Fs3K8sCluster {
+  id: number
+  name: string
+  api_server: string
+  status: string
+  status_display: string
+  kube_version: string
+  node_count: number
+  has_kubeconfig: boolean
+  fs3_cluster_id: number
+  has_fs3: boolean
+}
+
+export interface Fs3DetectResult {
+  k8s_cluster_id: number
+  namespace: string
+  installed: boolean
+  has_namespace: boolean
+  has_release: boolean
+  admin_running: boolean
+  has_mgmtd: boolean
+  mgmtd_address: string
+  pod_total: number
+  pod_running: number
+  components: Record<string, number>
+  message: string
+}
+
+export interface Fs3InstallPlan {
+  k8s_cluster_id: number
+  namespace: string
+  release_name: string
+  preflight: {
+    node_count: number
+    node_count_ok: boolean
+    node_names: string[]
+    helm_available: boolean
+    helm_path: string
+    chart_available: boolean
+    chart_path: string
+    manifests_available: boolean
+    manifests_path: string
+  }
+  warnings: string[]
+  steps: { name: string; manual?: boolean; command?: string; description?: string }[]
+  manual: boolean
+}
+
+export interface Fs3InstallJob {
+  id: number
+  k8s_cluster_id: number
+  cluster_pk: number
+  namespace: string
+  release_name: string
+  status: string
+  stage: string
+  message: string
+  log: string
+  params: string
+  created_by: string
+  started_at: string
+  finished_at: string
   created_at: string
   updated_at: string
 }
@@ -254,6 +321,32 @@ export const fs3Api = {
   },
   targetAction(id: number, targetId: string, action: string, force = false) {
     return http.post(`${base}/clusters/${id}/targets/${targetId}/action`, { action, force })
+  },
+
+  // K8s 集群选择 / 安装 / 纳管
+  k8sClusters(params?: Record<string, unknown>) {
+    return http.get<PageResult<Fs3K8sCluster>>(`${base}/k8s-clusters`, params)
+  },
+  detect3FS(k8sId: number, namespace = '3fs') {
+    return http.post<Fs3DetectResult>(`${base}/k8s-clusters/${k8sId}/detect`, { namespace })
+  },
+  onboard3FS(k8sId: number, data: Record<string, unknown>) {
+    return http.post<Fs3Cluster>(`${base}/k8s-clusters/${k8sId}/onboard`, data)
+  },
+  installPlan(k8sId: number, data: Record<string, unknown>) {
+    return http.post<Fs3InstallPlan>(`${base}/k8s-clusters/${k8sId}/install-plan`, data)
+  },
+  install3FS(k8sId: number, data: Record<string, unknown>) {
+    return http.post<Fs3InstallJob>(`${base}/k8s-clusters/${k8sId}/install`, data)
+  },
+  installJobs(k8sId: number, params?: Record<string, unknown>) {
+    return http.get<PageResult<Fs3InstallJob>>(`${base}/install-jobs`, { k8s_cluster_id: k8sId, ...params })
+  },
+  installJob(id: number) {
+    return http.get<Fs3InstallJob>(`${base}/install-jobs/${id}`)
+  },
+  linkK8s(fs3Id: number, k8sId: number) {
+    return http.post<Fs3Cluster>(`${base}/clusters/${fs3Id}/link-k8s/${k8sId}`, {})
   },
 }
 

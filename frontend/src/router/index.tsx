@@ -55,6 +55,7 @@ import Audit from '../pages/k8s/Audit'
 import K8sResourcePage, { RESOURCE_PAGE_CONFIGS } from '../pages/k8s/K8sResourcePage'
 import Fs3Dashboard from '../pages/fs3/Dashboard'
 import Fs3ClusterList from '../pages/fs3/ClusterList'
+import Fs3InstallWizard from '../pages/fs3/InstallWizard'
 import Fs3PoolList from '../pages/fs3/PoolList'
 import Fs3NodeList from '../pages/fs3/NodeList'
 import Fs3DiskList from '../pages/fs3/DiskList'
@@ -210,6 +211,7 @@ export default function AppRoutes() {
         {/* 3FS 存储管理：与 K8s 管理同级 */}
         <Route path="fs3/dashboard" element={<Fs3Dashboard />} />
         <Route path="fs3/clusters" element={<Fs3ClusterList />} />
+        <Route path="fs3/install/:k8sId" element={<Fs3InstallWizard />} />
         <Route path="fs3/pools" element={<Fs3PoolList />} />
         <Route path="fs3/nodes" element={<Fs3NodeList />} />
         <Route path="fs3/disks" element={<Fs3DiskList />} />

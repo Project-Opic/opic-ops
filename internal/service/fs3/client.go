@@ -13,6 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"gitcode.com/opic-ontology/opic-techbase/internal/service/k8s"
 	"gitcode.com/opic-ontology/opic-techbase/internal/store"
 )
 
@@ -35,6 +36,36 @@ func kubectlPath() string {
 	return "kubectl"
 }
 
+func writeTempKubeconfig(plain string) (string, error) {
+	f, err := os.CreateTemp("", "fs3-kubeconfig-*.yaml")
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.WriteString(plain); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", err
+	}
+	f.Close()
+	_ = os.Chmod(f.Name(), 0o600)
+	return f.Name(), nil
+}
+
+func kubeconfigFromK8sCluster(k8sID int64) (string, error) {
+	if k8sID <= 0 {
+		return "", stateErr("未关联 K8s 集群")
+	}
+	m, err := k8s.RevealKubeconfig(k8sID)
+	if err != nil {
+		return "", err
+	}
+	plain := strOf(m["kubeconfig"])
+	if strings.TrimSpace(plain) == "" {
+		return "", stateErr("K8s 集群凭据为空")
+	}
+	return writeTempKubeconfig(plain)
+}
+
 func newConnector(cluster map[string]any) (*connector, error) {
 	c := &connector{cluster: cluster, kubectl: kubectlPath()}
 	path := strOf(cluster["kubeconfig_path"])
@@ -47,19 +78,19 @@ func newConnector(cluster map[string]any) (*connector, error) {
 		if strings.TrimSpace(plain) == "" {
 			return nil, stateErr("kubeconfig 解密失败")
 		}
-		f, err := os.CreateTemp("", "fs3-kubeconfig-*.yaml")
+		f, err := writeTempKubeconfig(plain)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := f.WriteString(plain); err != nil {
-			f.Close()
-			os.Remove(f.Name())
+		c.kubeconfig = f
+		c.tmpFile = f
+	} else if k8sID := intOf(cluster["k8s_cluster_id"]); k8sID > 0 {
+		f, err := kubeconfigFromK8sCluster(k8sID)
+		if err != nil {
 			return nil, err
 		}
-		f.Close()
-		_ = os.Chmod(f.Name(), 0o600)
-		c.kubeconfig = f.Name()
-		c.tmpFile = f.Name()
+		c.kubeconfig = f
+		c.tmpFile = f
 	} else {
 		if path == "" {
 			return nil, stateErr("未配置 kubeconfig，请先接入集群")
@@ -81,7 +112,8 @@ func (c *connector) Close() {
 func (c *connector) run(stdin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, c.kubectl, args...)
+	cmdArgs := append([]string{"--kubeconfig", c.kubeconfig, "--request-timeout=40s"}, args...)
+	cmd := exec.CommandContext(ctx, c.kubectl, cmdArgs...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -124,8 +156,6 @@ func (c *connector) admin(cmds ...string) (string, error) {
 		clusterID = "containerized"
 	}
 	args := []string{
-		"--kubeconfig", c.kubeconfig,
-		"--request-timeout=40s",
 		"-n", ns,
 		"exec", "-i", pod,
 		"--", "admin_cli",
@@ -141,7 +171,7 @@ func (c *connector) execPod(pod string, command ...string) (string, error) {
 	if ns == "" {
 		ns = "3fs"
 	}
-	args := []string{"--kubeconfig", c.kubeconfig, "--request-timeout=20s", "-n", ns, "exec", pod, "--"}
+	args := []string{"--request-timeout=20s", "-n", ns, "exec", pod, "--"}
 	args = append(args, command...)
 	return c.run("", args...)
 }

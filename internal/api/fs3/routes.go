@@ -2,6 +2,7 @@
 package fs3
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -38,12 +39,21 @@ func Register(v1 *gin.RouterGroup) {
 	write.DELETE("/clusters/:id", manage(ClusterDelete)...)
 	write.POST("/clusters/:id/test", manage(ClusterTest)...)
 	write.POST("/clusters/:id/sync", manage(ClusterSync)...)
+	write.POST("/clusters/:id/link-k8s/:k8sId", manage(ClusterLinkK8s)...)
 	write.POST("/clusters/:id/nodes/:nodeId/action", manage(NodeAction)...)
 	write.POST("/clusters/:id/targets/:targetId/action", manage(TargetAction)...)
 	write.POST("/clusters/:id/pools", manage(PoolCreate)...)
 	write.PUT("/pools/:id", manage(PoolUpdate)...)
 	write.DELETE("/pools/:id", manage(PoolDelete)...)
 	write.POST("/clusters/:id/inspections", manage(InspectionRun)...)
+
+	authed.GET("/k8s-clusters", K8sClusterList)
+	authed.POST("/k8s-clusters/:id/detect", K8sClusterDetect)
+	write.POST("/k8s-clusters/:id/onboard", manage(K8sClusterOnboard)...)
+	authed.POST("/k8s-clusters/:id/install-plan", K8sClusterInstallPlan)
+	write.POST("/k8s-clusters/:id/install", manage(K8sClusterInstall)...)
+	authed.GET("/install-jobs", InstallJobList)
+	authed.GET("/install-jobs/:id", InstallJobGet)
 }
 
 func ClusterList(c *gin.Context) {
@@ -264,6 +274,90 @@ func TargetAction(c *gin.Context) {
 	force := common.Trim(body["force"]) == "true" || common.Trim(body["force"]) == "1"
 	row, err := svc.TargetAction(common.PathID(c, "id"), c.Param("targetId"),
 		common.Trim(body["action"]), common.UserOf(c).Username, force)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func ClusterLinkK8s(c *gin.Context) {
+	row, err := svc.LinkK8sCluster(common.PathID(c, "id"), common.PathID(c, "k8sId"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func K8sClusterList(c *gin.Context) {
+	page, size := common.PageOf(c)
+	row, err := svc.K8sClusterList(page, size, strings.TrimSpace(c.Query("q")))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func K8sClusterDetect(c *gin.Context) {
+	body := common.BindJSON(c)
+	row, err := svc.Detect3FS(common.PathID(c, "id"), common.Trim(body["namespace"]))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func K8sClusterOnboard(c *gin.Context) {
+	body := common.BindJSON(c)
+	row, err := svc.OnboardFromK8s(common.PathID(c, "id"),
+		common.Trim(body["namespace"]), common.Trim(body["admin_pod"]),
+		common.Trim(body["mgmtd_address"]), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func K8sClusterInstallPlan(c *gin.Context) {
+	row, err := svc.InstallPlan(common.PathID(c, "id"), common.BindJSON(c))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func K8sClusterInstall(c *gin.Context) {
+	row, err := svc.CreateInstallJob(common.PathID(c, "id"), common.BindJSON(c), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func InstallJobList(c *gin.Context) {
+	page, size := common.PageOf(c)
+	k8sID := int64(0)
+	if v := strings.TrimSpace(c.Query("k8s_cluster_id")); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			k8sID = n
+		}
+	}
+	row, err := svc.ListInstallJobs(k8sID, page, size)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func InstallJobGet(c *gin.Context) {
+	row, err := svc.GetInstallJob(common.PathID(c, "id"))
 	if err != nil {
 		common.FailJSON(c, err)
 		return
