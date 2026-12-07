@@ -10,7 +10,7 @@ os.makedirs(OUT_DIR, exist_ok=True)
 screenshots_dir = os.path.join(OUT_DIR, 'screenshots')
 os.makedirs(screenshots_dir, exist_ok=True)
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, '/tmp')
 from decode_captcha import decode_svg
 
 results = []
@@ -40,16 +40,19 @@ def api_request(method, path, body=None, headers=None):
         return json.load(r)
 
 def get_token():
-    cap = api_request('GET', '/api/auth/captcha')
-    svg = base64.b64decode(cap['data']['image'].split(',', 1)[1]).decode()
-    code = decode_svg(svg)
-    resp = api_request('POST', '/api/auth/login', {
-        'username': 'admin', 'password': 'admin123',
-        'captcha_id': cap['data']['captcha_id'], 'captcha_code': code,
-    })
-    if resp['returnInfo']['returnCode'] != 'SUC0000':
-        raise RuntimeError(f'login failed: {resp}')
-    return resp['data']['token']
+    for attempt in range(3):
+        cap = api_request('GET', '/api/auth/captcha')
+        svg = base64.b64decode(cap['data']['image'].split(',', 1)[1]).decode()
+        code = decode_svg(svg)
+        resp = api_request('POST', '/api/auth/login', {
+            'username': 'admin', 'password': 'admin123',
+            'captcha_id': cap['data']['captcha_id'], 'captcha_code': code,
+        })
+        if resp['returnInfo']['returnCode'] == 'SUC0000':
+            return resp['data']['token']
+        print(f'[WARN] login attempt {attempt+1} failed: {resp["returnInfo"]["errorMsg"]}')
+        time.sleep(1)
+    raise RuntimeError(f'login failed after retries: {resp}')
 
 def start_chrome():
     proc = subprocess.Popen([
@@ -87,6 +90,24 @@ def cdp(ws, method, params=None):
         if msg.get('id') == req_id:
             return msg.get('result')
 
+def click_native(ws, selector):
+    # Use CDP Input.dispatchMouseEvent for a more realistic click
+    box = eval_js(ws, f'''
+    (function() {{
+      const el = document.querySelector({json.dumps(selector)});
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return {{x: r.left + r.width/2, y: r.top + r.height/2}};
+    }})()
+    ''')
+    pt = box.get('result', {}).get('value')
+    if not pt:
+        return False
+    cdp(ws, 'Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': pt['x'], 'y': pt['y']})
+    cdp(ws, 'Input.dispatchMouseEvent', {'type': 'mousePressed', 'x': pt['x'], 'y': pt['y'], 'button': 'left', 'clickCount': 1})
+    cdp(ws, 'Input.dispatchMouseEvent', {'type': 'mouseReleased', 'x': pt['x'], 'y': pt['y'], 'button': 'left', 'clickCount': 1})
+    return True
+
 def enable(ws):
     cdp(ws, 'Runtime.enable')
     cdp(ws, 'Page.enable')
@@ -122,6 +143,50 @@ def eval_js(ws, expr, await_promise=True):
 def get_text(ws):
     res = eval_js(ws, 'document.body.innerText')
     return res.get('result', {}).get('value', '')
+
+def ensure_fs3_menu_expanded(ws):
+    # 通过原生鼠标事件点击 3FS 存储管理 submenu title，确保子菜单展开并已在视觉上渲染
+    def menu_items_visible():
+        res = eval_js(ws, '''
+        (function() {
+          const items = ['集群接入', '存储池'];
+          const result = {};
+          for (const txt of items) {
+            const el = Array.from(document.querySelectorAll('.ant-menu-item, .ant-menu-submenu-inline .ant-menu-item, .ant-menu-submenu .ant-menu-item')).find(e => e.innerText.trim() === txt);
+            if (el) {
+              const r = el.getBoundingClientRect();
+              const s = window.getComputedStyle(el);
+              result[txt] = {height: r.height, display: s.display, visibility: s.visibility, opacity: s.opacity};
+            } else {
+              result[txt] = null;
+            }
+          }
+          return result;
+        })()
+        ''')
+        items = res.get('result', {}).get('value', {})
+        return all(v and v.get('height', 0) > 5 and v.get('opacity', '0') == '1' for v in items.values())
+
+    if menu_items_visible():
+        return
+
+    found = eval_js(ws, '''
+    (function() {
+      const titles = Array.from(document.querySelectorAll('.ant-menu-submenu-title'));
+      const t = titles.find(e => e.innerText.includes('3FS 存储管理'));
+      if (t) { t.setAttribute('data-testid', 'fs3-menu-title'); return true; }
+      return false;
+    })()
+    ''').get('result', {}).get('value') is True
+    if found:
+        click_native(ws, '[data-testid="fs3-menu-title"]')
+        for _ in range(10):
+            if menu_items_visible():
+                break
+            time.sleep(0.5)
+        time.sleep(2)  # 等待 antd 菜单展开动画/视觉渲染完成
+    else:
+        time.sleep(1)
 
 def click_text(ws, text):
     expr = f'''
@@ -223,15 +288,17 @@ def run_ui_tests(ws, token):
 
     # TC-02 top menu
     try:
-        navigate(ws, BASE_UI + '/', wait_text='工作台', timeout=15)
+        # 访问 /fs3/clusters 使 3FS 存储管理子菜单自动展开，再截图验证左侧菜单
+        navigate(ws, BASE_UI + '/fs3/clusters', wait_text='3FS 存储纳管', timeout=30)
+        ensure_fs3_menu_expanded(ws)
         path = screenshot(ws, 'TC-02-top-menu')
         text = get_text(ws)
-        ok = '3FS 存储管理' in text
+        ok = '3FS 存储管理' in text and '3FS 存储纳管' in text and '3FS 集群接入' in text
         log('TC-02', '顶部菜单 - 3FS 存储管理', 'PASS' if ok else 'FAIL',
-            ['1. 登录后访问首页', '2. 检查左侧顶部菜单'],
-            {'url': BASE_UI + '/', 'token': 'injected'},
-            '左侧顶部菜单存在 "3FS 存储管理" 入口，与 K8s 管理平级',
-            '菜单包含 3FS 存储管理' if ok else text[:200],
+            ['1. 登录后访问 /fs3/clusters', '2. 等待 3FS 存储管理子菜单自动展开', '3. 检查左侧菜单'],
+            {'url': BASE_UI + '/fs3/clusters', 'token': 'injected'},
+            '左侧顶部菜单存在 "3FS 存储管理" 入口并展开显示子菜单，与 K8s 管理平级',
+            '菜单包含 3FS 存储管理/3FS 存储纳管/3FS 集群接入' if ok else text[:200],
             path)
     except Exception as e:
         log('TC-02', '顶部菜单 - 3FS 存储管理', 'FAIL', [], {}, '菜单存在', str(e))
@@ -239,11 +306,12 @@ def run_ui_tests(ws, token):
     # TC-03 cluster list
     try:
         navigate(ws, BASE_UI + '/fs3/clusters', wait_text='3FS 存储纳管', timeout=30)
+        ensure_fs3_menu_expanded(ws)
         path = screenshot(ws, 'TC-03-cluster-list')
         text = get_text(ws)
         ok = '3FS 存储纳管' in text and 'opic-uat-k8s' in text and 'tt-k8s-51' in text
         log('TC-03', '3FS 存储纳管列表页', 'PASS' if ok else 'FAIL',
-            ['1. 点击菜单 "3FS 存储管理" -> "3FS 存储纳管"', '2. 等待列表加载'],
+            ['1. 点击菜单 "3FS 存储管理" -> "3FS 存储纳管"', '2. 展开左侧 3FS 存储管理子菜单', '3. 等待列表加载'],
             {'url': BASE_UI + '/fs3/clusters'},
             '页面显示 K8s 集群列表，包含 opic-uat-k8s(已纳管) 和 tt-k8s-51(未探测)',
             text[:400] if ok else text[:200],
@@ -269,6 +337,7 @@ def run_ui_tests(ws, token):
         '''
         clicked = eval_js(ws, expr).get('result', {}).get('value') is True
         time.sleep(3)
+        ensure_fs3_menu_expanded(ws)
         path = screenshot(ws, 'TC-04-detect-installed')
         text = get_text(ws)
         ok = clicked and ('已安装' in text or '已纳管' in text or 'pod' in text or 'release' in text or '探测结果' in text)
@@ -299,6 +368,7 @@ def run_ui_tests(ws, token):
         '''
         clicked = eval_js(ws, expr).get('result', {}).get('value') is True
         time.sleep(3)
+        ensure_fs3_menu_expanded(ws)
         path = screenshot(ws, 'TC-05-detect-not-installed')
         text = get_text(ws)
         ok = clicked and ('未安装' in text or '安装向导' in text or '未探测' in text or 'namespace' in text)
@@ -329,6 +399,7 @@ def run_ui_tests(ws, token):
         '''
         clicked = eval_js(ws, expr).get('result', {}).get('value') is True
         time.sleep(3)
+        ensure_fs3_menu_expanded(ws)
         path = screenshot(ws, 'TC-06-enter-managed-cluster')
         text = get_text(ws)
         ok = clicked and ('3FS' in text or '集群' in text or 'Dashboard' in text or 'dashboard' in text.lower())
@@ -359,6 +430,7 @@ def run_ui_tests(ws, token):
         '''
         clicked = eval_js(ws, expr).get('result', {}).get('value') is True
         time.sleep(3)
+        ensure_fs3_menu_expanded(ws)
         path = screenshot(ws, 'TC-07-install-wizard-entry')
         text = get_text(ws)
         ok = clicked and ('安装向导' in text or 'chart' in text.lower() or '前置检查' in text)
@@ -387,6 +459,7 @@ def run_ui_tests(ws, token):
         })()
         ''')
         time.sleep(5)
+        ensure_fs3_menu_expanded(ws)
         path = screenshot(ws, 'TC-08-install-wizard-preflight')
         text = get_text(ws)
         ok = '安装向导' in text and '前置检查' in text and '节点数' in text and 'Helm' in text
@@ -404,6 +477,7 @@ def run_ui_tests(ws, token):
         navigate(ws, BASE_UI + '/fs3/install/1', wait_text='安装向导', timeout=30)
         time.sleep(2)
         # Capture step 0 params
+        ensure_fs3_menu_expanded(ws)
         path1 = screenshot(ws, 'TC-09a-install-wizard-params')
         text1 = get_text(ws)
         # click next to preflight
@@ -425,6 +499,7 @@ def run_ui_tests(ws, token):
           return btn ? {text: btn.innerText, disabled: btn.disabled, ariaDisabled: btn.getAttribute('aria-disabled')} : 'no button';
         })()
         ''').get('result', {}).get('value')
+        ensure_fs3_menu_expanded(ws)
         path2 = screenshot(ws, 'TC-09b-preflight-disabled-install')
         text2 = get_text(ws)
         ok = ('命名空间' in text1 and 'Helm release 名称' in text1 and
@@ -571,16 +646,19 @@ def generate_report():
     print(f'\n报告已生成：{REPORT_FILE}')
 
 def main():
-    token = get_token()
-    print(f'[INFO] token obtained')
-    run_api_tests(token)
+    api_token = get_token()
+    print(f'[INFO] API token obtained')
+    run_api_tests(api_token)
 
     proc = start_chrome()
     try:
         ws_url = get_ws_url()
         ws = websocket.create_connection(ws_url, timeout=30)
         enable(ws)
-        run_ui_tests(ws, token)
+        # 重新获取 token，避免 UI 测试耗时较长导致 token 失效
+        ui_token = get_token()
+        print(f'[INFO] UI token obtained (refreshed)')
+        run_ui_tests(ws, ui_token)
         ws.close()
     finally:
         proc.terminate()
