@@ -2,6 +2,7 @@
 package fs3
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -40,11 +41,21 @@ func Register(v1 *gin.RouterGroup) {
 	write.POST("/clusters/:id/test", manage(ClusterTest)...)
 	write.POST("/clusters/:id/sync", manage(ClusterSync)...)
 	write.POST("/clusters/:id/link-k8s/:k8sId", manage(ClusterLinkK8s)...)
+	write.POST("/clusters/:id/nodes", manage(NodeCreate)...)
+	write.PUT("/clusters/:id/nodes/:nodeId", manage(NodeUpdate)...)
+	write.DELETE("/clusters/:id/nodes/:nodeId", manage(NodeDelete)...)
 	write.POST("/clusters/:id/nodes/:nodeId/action", manage(NodeAction)...)
+	write.POST("/clusters/:id/nodes/:nodeId/lifecycle", manage(NodeLifecycle)...)
+	write.POST("/clusters/:id/disks", manage(DiskCreate)...)
+	write.PUT("/clusters/:id/disks/:nodeId/:diskIndex", manage(DiskUpdate)...)
+	write.DELETE("/clusters/:id/disks/:nodeId/:diskIndex", manage(DiskDelete)...)
+	write.POST("/clusters/:id/disks/:nodeId/:diskIndex/targets", manage(DiskTargetCreate)...)
+	write.POST("/clusters/:id/disks/:nodeId/:diskIndex/lifecycle", manage(DiskLifecycle)...)
 	write.POST("/clusters/:id/targets/:targetId/action", manage(TargetAction)...)
 	write.POST("/clusters/:id/pools", manage(PoolCreate)...)
 	write.PUT("/pools/:id", manage(PoolUpdate)...)
 	write.DELETE("/pools/:id", manage(PoolDelete)...)
+	write.POST("/pools/:id/destroy", manage(PoolDestroy)...)
 	write.POST("/clusters/:id/inspections", manage(InspectionRun)...)
 
 	authed.GET("/k8s-clusters", K8sClusterList)
@@ -138,8 +149,120 @@ func NodeList(c *gin.Context) {
 	common.OKJSON(c, row, "")
 }
 
+func NodeCreate(c *gin.Context) {
+	row, err := svc.CreateNode(common.PathID(c, "id"), common.BindJSON(c), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func NodeUpdate(c *gin.Context) {
+	row, err := svc.UpdateNode(common.PathID(c, "id"), strings.TrimSpace(c.Param("nodeId")), common.BindJSON(c), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func NodeDelete(c *gin.Context) {
+	if err := svc.DeleteNode(common.PathID(c, "id"), strings.TrimSpace(c.Param("nodeId")), common.UserOf(c).Username); err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, nil, "")
+}
+
 func DiskList(c *gin.Context) {
 	row, err := svc.ListDisks(common.PathID(c, "id"))
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func DiskCreate(c *gin.Context) {
+	row, err := svc.CreateDisk(common.PathID(c, "id"), common.BindJSON(c), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func DiskUpdate(c *gin.Context) {
+	diskIndex, _ := strconv.Atoi(c.Param("diskIndex"))
+	row, err := svc.UpdateDisk(common.PathID(c, "id"), strings.TrimSpace(c.Param("nodeId")), diskIndex, common.BindJSON(c), common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func DiskDelete(c *gin.Context) {
+	diskIndex, _ := strconv.Atoi(c.Param("diskIndex"))
+	if err := svc.DeleteDisk(common.PathID(c, "id"), strings.TrimSpace(c.Param("nodeId")), diskIndex, common.UserOf(c).Username); err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, nil, "")
+}
+
+func DiskTargetCreate(c *gin.Context) {
+	diskIndex, _ := strconv.Atoi(c.Param("diskIndex"))
+	row, err := svc.CreateTargetByDisk(common.PathID(c, "id"), strings.TrimSpace(c.Param("nodeId")), diskIndex, common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func NodeLifecycle(c *gin.Context) {
+	body := common.BindJSON(c)
+	action := strings.TrimSpace(fmt.Sprint(body["lifecycle_action"]))
+	nodeID := strings.TrimSpace(c.Param("nodeId"))
+	clusterID := common.PathID(c, "id")
+	var row map[string]any
+	var err error
+	switch action {
+	case "add":
+		body["node_id"] = nodeID
+		row, err = svc.AddNodeLifecycle(clusterID, body, common.UserOf(c).Username)
+	case "remove":
+		removeFromK8s := body["remove_from_k8s"] == true || fmt.Sprint(body["remove_from_k8s"]) == "true"
+		row, err = svc.RemoveNodeLifecycle(clusterID, nodeID, removeFromK8s,
+			common.Trim(body["confirm_node_id"]), common.UserOf(c).Username)
+	default:
+		row, err = nil, fmt.Errorf("lifecycle_action 必须是 add/remove 之一")
+	}
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func DiskLifecycle(c *gin.Context) {
+	diskIndex, _ := strconv.Atoi(c.Param("diskIndex"))
+	body := common.BindJSON(c)
+	body["node_id"] = strings.TrimSpace(c.Param("nodeId"))
+	body["disk_index"] = diskIndex
+	row, err := svc.AddDiskLifecycle(common.PathID(c, "id"), body, common.UserOf(c).Username)
+	if err != nil {
+		common.FailJSON(c, err)
+		return
+	}
+	common.OKJSON(c, row, "")
+}
+
+func PoolDestroy(c *gin.Context) {
+	body := common.BindJSON(c)
+	row, err := svc.DestroyPoolLifecycle(common.PathID(c, "id"), common.Trim(body["confirm_name"]), common.UserOf(c).Username)
 	if err != nil {
 		common.FailJSON(c, err)
 		return

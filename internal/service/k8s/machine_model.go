@@ -11,22 +11,22 @@ import (
 
 // Machine 对齐上游 Machine：连接信息明文保存，SSH 密码只存密文（C001）。
 type Machine struct {
-	ID                 int64
-	OrganizationID     int64
-	Name               string
-	IPAddress          string
-	SSHPort            int64
-	SSHUser            string
-	Roles              []string
-	ClusterName        string
-	Status             string
-	LastTestMessage    string
-	LastTestedAt       string
-	Remark             string
-	EncryptedPassword  string
-	PasswordRotatedAt  string
-	CreatedAt          string
-	UpdatedAt          string
+	ID                int64
+	OrganizationID    int64
+	Name              string
+	IPAddress         string
+	SSHPort           int64
+	SSHUser           string
+	Roles             []string
+	ClusterName       string
+	Status            string
+	LastTestMessage   string
+	LastTestedAt      string
+	Remark            string
+	EncryptedPassword string
+	PasswordRotatedAt string
+	CreatedAt         string
+	UpdatedAt         string
 }
 
 // MachineMetric 对齐上游 MachineMetric：一机一行的水位缓存。
@@ -51,10 +51,10 @@ type MachineQuery struct {
 }
 
 // machineRoleCodes 是合法角色清单，顺序即界面展示顺序（对齐 Machine.ROLES）。
-var machineRoleCodes = []string{"master", "node", "etcd", "loadbalancer"}
+var machineRoleCodes = []string{"master", "node", "etcd", "loadbalancer", "deployer"}
 
 var machineRoleLabels = map[string]string{
-	"master": "master", "node": "node", "etcd": "etcd", "loadbalancer": "负载均衡",
+	"master": "master", "node": "node", "etcd": "etcd", "loadbalancer": "负载均衡", "deployer": "部署机",
 }
 
 var machineStatusLabels = map[string]string{

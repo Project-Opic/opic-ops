@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -38,19 +39,58 @@ func tcpPortProbe(host string, port int64) (bool, string) {
 	return true, "SSH 端口可连通（未托管 SSH 密码，本次只检测端口）"
 }
 
-// sshPasswordProbe 用密码认证建连，验证登记的凭据是否真实有效。
+// sshKeyPath 返回优先读取的 SSH 私钥路径：环境变量 KUBEASZ_SSH_KEY_PATH > /root/.ssh/id_rsa。
+// 空值表示不启用密钥认证。
+func sshKeyPath() string {
+	if p := strings.TrimSpace(os.Getenv("KUBEASZ_SSH_KEY_PATH")); p != "" {
+		return p
+	}
+	return "/root/.ssh/id_rsa"
+}
+
+// sshSigner 加载默认私钥；文件不存在或解析失败返回 nil（不报错，留给密码认证兜底）。
+func sshSigner() ssh.Signer {
+	p := sshKeyPath()
+	if p == "" {
+		return nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	signer, err := ssh.ParsePrivateKey(b)
+	if err != nil {
+		return nil
+	}
+	return signer
+}
+
+// sshAuthMethods 按「密码优先、密钥兜底」的方式组装认证方法；密码为空时若私钥存在则使用密钥。
+func sshAuthMethods(password string) []ssh.AuthMethod {
+	methods := []ssh.AuthMethod{}
+	if strings.TrimSpace(password) != "" {
+		methods = append(methods, ssh.Password(password))
+	}
+	if signer := sshSigner(); signer != nil {
+		methods = append(methods, ssh.PublicKeys(signer))
+	}
+	return methods
+}
+
+// sshPasswordProbe 用密码或私钥认证建连，验证登记的凭据是否真实有效。
 // 返回的 Detail 逐字沿用上游四类失败文案，便于与参照实例并排比对。
 func sshPasswordProbe(host string, port int64, user, password string) SSHProbe {
 	user = strings.TrimSpace(user)
 	if user == "" {
 		return SSHProbe{Detail: "请填写登录用户名", Mode: "ssh_password"}
 	}
-	if password == "" {
-		return SSHProbe{Detail: "该机器未托管 SSH 密码，无法进行登录校验", Mode: "ssh_password"}
+	methods := sshAuthMethods(password)
+	if len(methods) == 0 {
+		return SSHProbe{Detail: "该机器未托管 SSH 密码且未找到默认私钥，无法进行登录校验", Mode: "ssh_password"}
 	}
 	cfg := &ssh.ClientConfig{
 		User:            user,
-		Auth:            []ssh.AuthMethod{ssh.Password(password)},
+		Auth:            methods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // 见文件头 P06
 		Timeout:         sshProbeTimeout,
 	}
@@ -60,7 +100,11 @@ func sshPasswordProbe(host string, port int64, user, password string) SSHProbe {
 		return SSHProbe{Detail: classifySSHError(err), Mode: "ssh_password"}
 	}
 	_ = client.Close()
-	return SSHProbe{Success: true, Detail: "SSH 登录成功，用户名和密码有效", Mode: "ssh_password"}
+	mode := "ssh_password"
+	if strings.TrimSpace(password) == "" {
+		mode = "ssh_key"
+	}
+	return SSHProbe{Success: true, Detail: "SSH 登录成功，凭据有效", Mode: mode}
 }
 
 // classifySSHError 把 x/crypto/ssh 的错误归类成上游的四类中文说明。
@@ -83,12 +127,16 @@ func classifySSHError(err error) string {
 	}
 }
 
-// sshRunCommand 用密码登录执行一条只读命令，返回合并后的 stdout。
+// sshRunCommand 用密码或私钥登录执行一条命令，返回合并后的 stdout。
 // 单命令超时由 ctx 控制：水位采集命令内含 sleep 1，故给 12 秒（对齐上游 COMMAND_TIMEOUT）。
 func sshRunCommand(host string, port int64, user, password, command string, timeout time.Duration) (string, error) {
+	methods := sshAuthMethods(password)
+	if len(methods) == 0 {
+		return "", errors.New("未配置 SSH 密码或默认私钥")
+	}
 	cfg := &ssh.ClientConfig{
 		User:            strings.TrimSpace(user),
-		Auth:            []ssh.AuthMethod{ssh.Password(password)},
+		Auth:            methods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         8 * time.Second, // 对齐上游 CONNECT_TIMEOUT
 	}
@@ -159,8 +207,8 @@ func PodExecTarget(clusterID int64) (string, int64, string, string, error) {
 	}
 	host, port, user := strOf(row["ip_address"]), intOf(row["ssh_port"]), strOf(row["ssh_user"])
 	password := cipherForRead().Decrypt(strOf(row["encrypted_password"]))
-	if password == "" {
-		return "", 0, "", "", errors.New("集群节点未托管 SSH 密码，无法打开 Pod 终端")
+	if password == "" && sshSigner() == nil {
+		return "", 0, "", "", errors.New("集群节点未托管 SSH 密码且未配置私钥，无法打开 Pod 终端")
 	}
 	return host, port, user, password, nil
 }

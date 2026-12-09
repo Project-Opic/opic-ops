@@ -277,8 +277,35 @@ export const fs3Api = {
   nodes(id: number) {
     return http.get<Fs3Node[]>(`${base}/clusters/${id}/nodes`)
   },
+  createNode(id: number, data: Record<string, unknown>) {
+    return http.post<Fs3Node>(`${base}/clusters/${id}/nodes`, data)
+  },
+  updateNode(id: number, nodeId: string, data: Record<string, unknown>) {
+    return http.put<Fs3Node>(`${base}/clusters/${id}/nodes/${nodeId}`, data)
+  },
+  deleteNode(id: number, nodeId: string) {
+    return http.del(`${base}/clusters/${id}/nodes/${nodeId}`)
+  },
+  nodeLifecycle(id: number, nodeId: string, action: 'add' | 'remove', payload?: Record<string, unknown>) {
+    return http.post(`${base}/clusters/${id}/nodes/${nodeId}/lifecycle`, { lifecycle_action: action, ...payload })
+  },
   disks(id: number) {
     return http.get<Fs3Disk[]>(`${base}/clusters/${id}/disks`)
+  },
+  createDisk(id: number, data: Record<string, unknown>) {
+    return http.post<Fs3Disk>(`${base}/clusters/${id}/disks`, data)
+  },
+  updateDisk(id: number, nodeId: string, diskIndex: number, data: Record<string, unknown>) {
+    return http.put<Fs3Disk>(`${base}/clusters/${id}/disks/${nodeId}/${diskIndex}`, data)
+  },
+  deleteDisk(id: number, nodeId: string, diskIndex: number) {
+    return http.del(`${base}/clusters/${id}/disks/${nodeId}/${diskIndex}`)
+  },
+  createTarget(id: number, nodeId: string, diskIndex: number) {
+    return http.post(`${base}/clusters/${id}/disks/${nodeId}/${diskIndex}/targets`)
+  },
+  diskLifecycle(id: number, nodeId: string, diskIndex: number, data: Record<string, unknown>) {
+    return http.post(`${base}/clusters/${id}/disks/${nodeId}/${diskIndex}/lifecycle`, data)
   },
   chains(id: number) {
     return http.get<Fs3Chain[]>(`${base}/clusters/${id}/chains`)
@@ -300,6 +327,9 @@ export const fs3Api = {
   },
   deletePool(poolId: number) {
     return http.del(`${base}/pools/${poolId}`)
+  },
+  destroyPool(poolId: number, confirmName: string) {
+    return http.post(`${base}/pools/${poolId}/destroy`, { confirm_name: confirmName })
   },
   metrics(id: number) {
     return http.get<Fs3Metric[]>(`${base}/clusters/${id}/metrics`)

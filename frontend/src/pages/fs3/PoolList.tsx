@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button, Card, Form, Input, InputNumber, Modal, Popconfirm, Row, Col, Select, Space, Table, Tag, message } from 'antd'
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import { fs3Api, type Fs3ChainTable, type Fs3Pool } from '../../api/fs3'
 import { ClusterSelect, useFs3Cluster } from './common'
@@ -13,7 +13,9 @@ export default function Fs3PoolList() {
   const [syncing, setSyncing] = useState(false)
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<Fs3Pool | null>(null)
+  const [destroying, setDestroying] = useState<Fs3Pool | null>(null)
   const [form] = Form.useForm()
+  const [destroyForm] = Form.useForm()
   const [messageApi, holder] = message.useMessage()
 
   const load = useCallback(async () => {
@@ -89,6 +91,24 @@ export default function Fs3PoolList() {
     }
   }
 
+  const openDestroy = (row: Fs3Pool) => {
+    setDestroying(row)
+    destroyForm.resetFields()
+  }
+
+  const submitDestroy = async () => {
+    if (!destroying) return
+    const values = await destroyForm.validateFields()
+    try {
+      await fs3Api.destroyPool(destroying.id, values.confirm_name)
+      messageApi.success('存储池数据已销毁并删除元数据')
+      setDestroying(null)
+      await load()
+    } catch (e) {
+      messageApi.error(e instanceof Error ? e.message : String(e))
+    }
+  }
+
   const poolColumns: ColumnsType<Fs3Pool> = [
     { title: '存储池', dataIndex: 'name', width: 160 },
     { title: '链式表', dataIndex: 'chain_table_id', width: 100, render: (v: number, r) => v ? `#${v} v${r.chain_table_version}` : '-' },
@@ -100,11 +120,12 @@ export default function Fs3PoolList() {
     { title: '描述', dataIndex: 'description', ellipsis: true },
     { title: '创建时间', dataIndex: 'created_at', width: 170 },
     {
-      title: '操作', width: 160, fixed: 'right',
+      title: '操作', width: 220, fixed: 'right',
       render: (_, r) => (
         <Space>
           <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>编辑</Button>
-          <Popconfirm title={`确认删除存储池 ${r.name}？`} onConfirm={() => remove(r)}>
+          <Button size="small" danger icon={<ThunderboltOutlined />} onClick={() => openDestroy(r)}>销毁</Button>
+          <Popconfirm title={`确认仅删除存储池 ${r.name} 的元数据？`} onConfirm={() => remove(r)}>
             <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
           </Popconfirm>
         </Space>
@@ -144,6 +165,35 @@ export default function Fs3PoolList() {
           </Card>
         </Col>
       </Row>
+      <Modal
+        title={`销毁存储池 · ${destroying?.name || ''}`}
+        open={!!destroying}
+        onCancel={() => setDestroying(null)}
+        onOk={submitDestroy}
+        okText="确认销毁"
+        okButtonProps={{ danger: true }}
+        width={560}
+        destroyOnClose
+      >
+        <p>销毁会先清理 chain table（必须配置 <code>FS3_DROP_CHAIN_TABLE_CMD</code>，否则拒绝销毁），再删除平台元数据。若其他存储池仍引用同一 chain table 将被拒绝；仅删除登记请使用「删除」。</p>
+        <p>请输入存储池名称 <strong>{destroying?.name}</strong> 以确认：</p>
+        <Form form={destroyForm} layout="vertical">
+          <Form.Item
+            name="confirm_name"
+            label="存储池名称"
+            rules={[
+              { required: true, message: '请输入存储池名称' },
+              {
+                validator: (_, value) => value === destroying?.name
+                  ? Promise.resolve()
+                  : Promise.reject(new Error('名称不匹配，操作未执行')),
+              },
+            ]}
+          >
+            <Input placeholder={destroying?.name} />
+          </Form.Item>
+        </Form>
+      </Modal>
       <Modal title={editing ? `编辑存储池 · ${editing.name}` : '新增存储池'} open={open} onCancel={() => setOpen(false)} onOk={submit} width={680} destroyOnClose>
         <Form form={form} layout="vertical">
           <Form.Item name="name" label="存储池名称" rules={[{ required: true, message: '请输入存储池名称' }]}><Input placeholder="如：stage-pool / cold-pool" /></Form.Item>

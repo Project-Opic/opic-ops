@@ -106,3 +106,36 @@ func TestBatchDeleteSkipsInvalidIDs(t *testing.T) {
 		t.Fatalf("清洗结果错误：%v", clean)
 	}
 }
+
+func TestAddNodeCommand(t *testing.T) {
+	t.Setenv("KUBEASZ_ADD_NODE_CMD", "")
+	got := addNodeCommand("KUBEASZ_ADD_NODE_CMD", "/opt/kubeasz", "prod", "10.0.0.12", "worker-1", "add-node")
+	want := "cd /opt/kubeasz && ./ezctl add-node prod 10.0.0.12 k8s_nodename=worker-1"
+	if got != want {
+		t.Fatalf("add-node 命令不符：\n got %q\nwant %q", got, want)
+	}
+
+	// 非法节点名不能拼进命令，交给 kubeasz 按 IP 生成节点名。
+	got = addNodeCommand("KUBEASZ_ADD_NODE_CMD", "/opt/kubeasz", "prod", "10.0.0.12", "bad name; rm -rf /", "add-node")
+	if strings.Contains(got, "rm -rf") {
+		t.Fatalf("非法节点名未过滤：%q", got)
+	}
+
+	t.Setenv("KUBEASZ_ADD_NODE_CMD", "echo {cluster} {ip} {node_name} {command}")
+	got = addNodeCommand("KUBEASZ_ADD_NODE_CMD", "/opt/kubeasz", "prod", "10.0.0.12", "worker-1", "add-node")
+	if got != "echo prod 10.0.0.12 worker-1 add-node" {
+		t.Fatalf("模板占位符替换错误：%q", got)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	if got := shellQuote("/opt/kubeasz"); got != "/opt/kubeasz" {
+		t.Fatalf("普通路径不应加引号：%q", got)
+	}
+	if got := shellQuote("/opt/with space"); got != `'/opt/with space'` {
+		t.Fatalf("含空格路径应加单引号：%q", got)
+	}
+	if got := shellQuote("a'b"); got != `'a'\''b'` {
+		t.Fatalf("单引号转义错误：%q", got)
+	}
+}

@@ -110,19 +110,34 @@ func (c *connector) Close() {
 }
 
 func (c *connector) run(stdin string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	cmdArgs := append([]string{"--kubeconfig", c.kubeconfig, "--request-timeout=40s"}, args...)
-	cmd := exec.CommandContext(ctx, c.kubectl, cmdArgs...)
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
+	return c.runTimeout(45*time.Second, stdin, args...)
+}
+
+// runTimeout 与 run 相同，但允许调用方指定更长的超时（例如 mkfs 可能耗时数分钟）。
+func (c *connector) runTimeout(timeout time.Duration, stdin string, args ...string) (string, error) {
+	if timeout <= 0 {
+		timeout = 45 * time.Second
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	requestTimeout := timeout - 5*time.Second
+	if requestTimeout < 5*time.Second {
+		requestTimeout = timeout
+	}
+	cmdArgs := append([]string{
+		"--kubeconfig", c.kubeconfig,
+		fmt.Sprintf("--request-timeout=%ds", int(requestTimeout.Seconds())),
+	}, args...)
+	cmd := exec.CommandContext(ctx, c.kubectl, cmdArgs...)
+	// 始终显式提供 stdin（空串即立即 EOF）：kubectl exec -i 场景下远端进程
+	// （如 fdbcli/sh）会等 stdin 关闭后才退出，继承进程 stdin 可能永不 EOF 造成挂起。
+	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return "", fmt.Errorf("执行超时: kubectl %s", strings.Join(args, " "))
+		return "", fmt.Errorf("执行超时（%s）: kubectl %s", timeout, strings.Join(args, " "))
 	}
 	out := stdout.String()
 	if err != nil {
@@ -167,13 +182,20 @@ func (c *connector) admin(cmds ...string) (string, error) {
 
 // execPod 在指定 Pod 内执行一次性命令（用于采集磁盘容量）。
 func (c *connector) execPod(pod string, command ...string) (string, error) {
+	return c.execPodTimeout(pod, 20*time.Second, command...)
+}
+
+// execPodTimeout 是 execPod 的可控超时版本，磁盘格式化等长任务使用更长的超时。
+// 必须带 -i 且 runTimeout 会提供显式 stdin EOF：否则远端命令（fdbcli/sh 等）执行完
+// 会阻塞等待 stdin 关闭，表现为 kubectl exec 挂起直至超时。
+func (c *connector) execPodTimeout(pod string, timeout time.Duration, command ...string) (string, error) {
 	ns := strOf(c.cluster["namespace"])
 	if ns == "" {
 		ns = "3fs"
 	}
-	args := []string{"--request-timeout=20s", "-n", ns, "exec", pod, "--"}
+	args := []string{"-n", ns, "exec", "-i", pod, "--"}
 	args = append(args, command...)
-	return c.run("", args...)
+	return c.runTimeout(timeout, "", args...)
 }
 
 func tableRows(out string) [][]string {

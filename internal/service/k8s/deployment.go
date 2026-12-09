@@ -34,7 +34,7 @@ var deploymentStatuses = map[string]string{
 
 // DeploymentQuery 对齐上游 get_queryset 的过滤参数。
 type DeploymentQuery struct {
-	Page, Size int
+	Page, Size          int
 	Q, Status, TaskType string
 }
 
@@ -102,6 +102,7 @@ func DeploymentCreate(data map[string]any) (map[string]any, error) {
 		"kube_proxy_mode", "pod_cidr", "service_cidr", "lb_mode", "lb_vip",
 		"metrics_server", "nginx_ingress", "cert_validity_enabled", "ca_validity_years",
 		"cert_validity_years", "data_dir_enabled", "data_dir", "kubernetes_version", "kubeasz_version",
+		"cluster_slug",
 	} {
 		if v, ok := data[key]; ok {
 			spec[key] = v
@@ -223,7 +224,7 @@ func deploymentPayload(row map[string]any) map[string]any {
 		"task_type": taskType, "task_type_display": deploymentTaskTypes[taskType],
 		"status": status, "status_display": deploymentStatuses[status],
 		"execution_mode": strOf(row["execution_mode"]),
-		"spec": strOf(row["spec"]), "request_snapshot": strOf(row["request_snapshot"]),
+		"spec":           strOf(row["spec"]), "request_snapshot": strOf(row["request_snapshot"]),
 		"message": strOf(row["message"]), "operator": strOf(row["operator"]),
 		"created_at": strOf(row["created_at"]), "updated_at": strOf(row["updated_at"]),
 		"started_at": strOf(row["started_at"]), "finished_at": strOf(row["finished_at"]),
@@ -388,7 +389,8 @@ func runDeployment(id int64) {
 	appendEvent(id, "info", "validating", "开始预检节点与版本参数", nil)
 	appendLog(id, "info", "[1/5] 预检：核对节点连通性与版本基线")
 
-	nodes, _ := ops.List(`SELECT name, ip_address, ssh_port, ssh_user, roles::text FROM
+	nodes, _ := ops.List(`SELECT machine_id, name, COALESCE(node_name, '') AS node_name,
+		ip_address, ssh_port, ssh_user, roles::text AS roles FROM
 		biz_k8s_deployment_node WHERE deployment_id = $1 ORDER BY id`, id)
 	if len(nodes) == 0 {
 		finishDeployment(id, false, "任务没有可执行的节点")
@@ -398,7 +400,29 @@ func runDeployment(id int64) {
 	spec := map[string]any{}
 	_ = json.Unmarshal([]byte(strOf(row["spec"])), &spec)
 	version := strings.TrimPrefix(strOf(spec["kubernetes_version"]), "v")
-	if version == "" {
+	taskType := strOf(row["task_type"])
+	isAddTask := taskType == "add_worker" || taskType == "add_master"
+	clusterSlug := strOf(row["slug"])
+	if isAddTask {
+		// 扩容任务复用已有集群：部署任务的 slug 只用于任务唯一性，真正传给 ezctl 的是集群 slug。
+		resolvedSlug := strings.TrimSpace(strOf(spec["cluster_slug"]))
+		if k8sID := intOf(row["cluster_id"]); k8sID > 0 {
+			if kubeCluster, err := ClusterGet(k8sID); err == nil {
+				if version == "" {
+					version = strings.TrimPrefix(strOf(kubeCluster["kube_version"]), "v")
+				}
+				if resolvedSlug == "" {
+					resolvedSlug = strings.TrimSpace(strOf(kubeCluster["slug"]))
+				}
+			}
+		}
+		if resolvedSlug == "" {
+			finishDeployment(id, false, "扩容任务缺少目标集群 slug，无法执行 ezctl")
+			return
+		}
+		clusterSlug = resolvedSlug
+	}
+	if !isAddTask && version == "" {
 		finishDeployment(id, false, "未指定 Kubernetes 版本，无法编译部署配置")
 		return
 	}
@@ -414,94 +438,248 @@ func runDeployment(id int64) {
 	}
 	appendEvent(id, "info", "preflight_ok", "预检通过", map[string]any{"node_count": len(nodes)})
 
-	appendLog(id, "info", "[2/5] 编译 kubeasz inventory 与 config.yml")
-	compileSpec := DeploySpec{
-		ClusterSlug: strOf(row["slug"]), KubeVersion: version,
-		KubeaszVersion: strOf(spec["kubeasz_version"]),
-		Runtime: defaultString(strOf(spec["runtime"]), "containerd"),
-		CNIPlugin: defaultString(strOf(spec["cni_plugin"]), "calico"),
-		KubeProxyMode: defaultString(strOf(spec["kube_proxy_mode"]), "iptables"),
-		ServiceCIDR: defaultString(strOf(spec["service_cidr"]), "10.96.0.0/12"),
-		PodCIDR: defaultString(strOf(spec["pod_cidr"]), "10.244.0.0/16"),
-		APIServerPort: int(defaultInt(spec["api_server_port"], 6443)),
-		TopologyMode: defaultString(strOf(spec["topology_mode"]), "aio"),
-	}
-	if compileSpec.KubeaszVersion == "" {
-		compileSpec.KubeaszVersion = "3.6.3"
-	}
-	if be := ValidateVersion("v"+version, compileSpec.KubeaszVersion); be != nil {
-		appendLog(id, "error", "版本基线校验失败："+be.Error())
-		finishDeployment(id, false, "版本基线校验失败")
-		return
-	}
-	compileNodes := make([]DeployNode, 0, len(nodes))
-	for _, n := range nodes {
-		compileNodes = append(compileNodes, DeployNode{
-			IPAddress: strOf(n["ip_address"]), SSHPort: int(intOf(n["ssh_port"])),
-			SSHUser: strOf(n["ssh_user"]), Roles: decodeRoles(strOf(n["roles"])),
-		})
-	}
 	root := os.Getenv("KUBEASZ_ROOT")
 	if root == "" {
 		root = "/opt/kubeasz"
 	}
-	if _, statErr := os.Stat(root); statErr == nil {
-		summary, compileErr := CompileCluster(compileSpec, compileNodes, Credentials{}, root, "local")
-		if compileErr != nil {
-			appendLog(id, "warn", "配置编译跳过："+compileErr.Error())
-		} else if summary != nil {
-			appendLog(id, "info", fmt.Sprintf("编译完成：节点 %d，模板 %s，install_source=%s",
-				summary.NodeCount, summary.Template, summary.InstallSource))
-			for _, warning := range summary.Warnings {
-				appendLog(id, "warn", "编译告警："+warning)
-			}
+
+	if !isAddTask {
+		appendLog(id, "info", "[2/5] 编译 kubeasz inventory 与 config.yml")
+		compileSpec := DeploySpec{
+			ClusterSlug: strOf(row["slug"]), KubeVersion: version,
+			KubeaszVersion: strOf(spec["kubeasz_version"]),
+			Runtime:        defaultString(strOf(spec["runtime"]), "containerd"),
+			CNIPlugin:      defaultString(strOf(spec["cni_plugin"]), "calico"),
+			KubeProxyMode:  defaultString(strOf(spec["kube_proxy_mode"]), "iptables"),
+			ServiceCIDR:    defaultString(strOf(spec["service_cidr"]), "10.96.0.0/12"),
+			PodCIDR:        defaultString(strOf(spec["pod_cidr"]), "10.244.0.0/16"),
+			APIServerPort:  int(defaultInt(spec["api_server_port"], 6443)),
+			TopologyMode:   defaultString(strOf(spec["topology_mode"]), "aio"),
 		}
-	} else {
-		appendLog(id, "warn", "未找到 kubeasz 工作区，跳过配置编译（模拟模式允许）")
+		if compileSpec.KubeaszVersion == "" {
+			compileSpec.KubeaszVersion = "3.6.3"
+		}
+		if be := ValidateVersion("v"+version, compileSpec.KubeaszVersion); be != nil {
+			appendLog(id, "error", "版本基线校验失败："+be.Error())
+			finishDeployment(id, false, "版本基线校验失败")
+			return
+		}
+		compileNodes := make([]DeployNode, 0, len(nodes))
+		for _, n := range nodes {
+			compileNodes = append(compileNodes, DeployNode{
+				IPAddress: strOf(n["ip_address"]), SSHPort: int(intOf(n["ssh_port"])),
+				SSHUser: strOf(n["ssh_user"]), Roles: decodeRoles(strOf(n["roles"])),
+			})
+		}
+		if _, statErr := os.Stat(root); statErr == nil {
+			summary, compileErr := CompileCluster(compileSpec, compileNodes, Credentials{}, root, "local")
+			if compileErr != nil {
+				appendLog(id, "warn", "配置编译跳过："+compileErr.Error())
+			} else if summary != nil {
+				appendLog(id, "info", fmt.Sprintf("编译完成：节点 %d，模板 %s，install_source=%s",
+					summary.NodeCount, summary.Template, summary.InstallSource))
+				for _, warning := range summary.Warnings {
+					appendLog(id, "warn", "编译告警："+warning)
+				}
+			}
+		} else {
+			appendLog(id, "warn", "未找到 kubeasz 工作区，跳过配置编译（模拟模式允许）")
+		}
 	}
 
 	mode := strOf(row["execution_mode"])
 	setDeploymentStatus(id, "running", "任务执行中", false, false)
 	appendEvent(id, "info", "running", "开始执行部署步骤", nil)
-	steps := []string{"[3/5] 分发 kubeasz 到部署机", "[4/5] 执行 ezctl setup", "[5/5] 校验集群连通性"}
-	for _, step := range steps {
+
+	if mode != "native" {
+		for _, step := range []string{"[3/5] 分发 kubeasz 到部署机", "[4/5] 执行 ezctl setup", "[5/5] 校验集群连通性"} {
+			if isDeploymentCancelled(id) {
+				appendLog(id, "warn", "收到取消请求，任务停止")
+				setDeploymentStatus(id, "cancelled", "任务已取消", false, true)
+				appendEvent(id, "warn", "cancelled", "任务已取消", nil)
+				return
+			}
+			appendLog(id, "info", step)
+			appendLog(id, "info", "模拟模式下跳过真实机器操作")
+		}
+	} else if isAddTask {
+		commandName := "add-node"
+		envKey := "KUBEASZ_ADD_NODE_CMD"
+		if taskType == "add_master" {
+			commandName, envKey = "add-master", "KUBEASZ_ADD_MASTER_CMD"
+		}
+		host, port, user, password, err := clusterExecHost(clusterSlug)
+		if err != nil {
+			appendLog(id, "error", err.Error())
+			finishDeployment(id, false, err.Error())
+			return
+		}
+		appendLog(id, "info", fmt.Sprintf("[3/3] 在集群 %s 的执行机 %s 上执行 ezctl %s", clusterSlug, host, commandName))
+		for _, n := range nodes {
+			if isDeploymentCancelled(id) {
+				appendLog(id, "warn", "收到取消请求，任务停止")
+				setDeploymentStatus(id, "cancelled", "任务已取消", false, true)
+				appendEvent(id, "warn", "cancelled", "任务已取消", nil)
+				return
+			}
+			ip, nodeName := strOf(n["ip_address"]), strOf(n["node_name"])
+			command := addNodeCommand(envKey, root, clusterSlug, ip, nodeName, commandName)
+			appendLog(id, "info", "执行："+command)
+			output, runErr := sshRunCommand(host, port, user, password, command, 30*time.Minute)
+			if output != "" {
+				appendLog(id, "info", output)
+			}
+			if runErr != nil {
+				appendLog(id, "error", fmt.Sprintf("ezctl %s 执行失败：%v", commandName, runErr))
+				finishDeployment(id, false, fmt.Sprintf("ezctl %s 执行失败", commandName))
+				return
+			}
+		}
+	} else {
 		if isDeploymentCancelled(id) {
 			appendLog(id, "warn", "收到取消请求，任务停止")
 			setDeploymentStatus(id, "cancelled", "任务已取消", false, true)
 			appendEvent(id, "warn", "cancelled", "任务已取消", nil)
 			return
 		}
-		appendLog(id, "info", step)
-		if mode == "native" {
-			command := os.Getenv("KUBEASZ_SETUP_CMD")
-			if command == "" {
-				command = fmt.Sprintf("cd %s && ./ezctl setup %s all", root, strOf(row["slug"]))
-			}
-			first := compileNodes[0]
-			password := ""
-			if m, err := machineDB.GetMachineByIP(first.IPAddress, 0); err == nil && m != nil {
-				password = cipherForRead().Decrypt(m.EncryptedPassword)
-			}
-			output, err := sshRunCommand(first.IPAddress, int64(first.SSHPort), first.SSHUser, password, command, 10*time.Minute)
-			if output != "" {
-				appendLog(id, "info", output)
-			}
-			if err != nil {
-				appendLog(id, "error", "ezctl 执行失败："+err.Error())
-				finishDeployment(id, false, "ezctl 执行失败")
-				return
-			}
-		} else {
-			appendLog(id, "info", "模拟模式下跳过真实机器操作")
+		appendLog(id, "info", "[3/5] 分发 kubeasz 到部署机")
+		appendLog(id, "info", "[4/5] 执行 ezctl setup")
+		command := os.Getenv("KUBEASZ_SETUP_CMD")
+		if command == "" {
+			command = fmt.Sprintf("cd %s && ./ezctl setup %s all", root, clusterSlug)
 		}
+		first := nodes[0]
+		host, user := strOf(first["ip_address"]), strOf(first["ssh_user"])
+		port := int64(intOf(first["ssh_port"]))
+		password := ""
+		if m, err := machineDB.GetMachineByIP(host, 0); err == nil && m != nil {
+			password = cipherForRead().Decrypt(m.EncryptedPassword)
+		}
+		output, err := sshRunCommand(host, port, user, password, command, 10*time.Minute)
+		if output != "" {
+			appendLog(id, "info", output)
+		}
+		if err != nil {
+			appendLog(id, "error", "ezctl 执行失败："+err.Error())
+			finishDeployment(id, false, "ezctl 执行失败")
+			return
+		}
+		appendLog(id, "info", "[5/5] 校验集群连通性")
 	}
 	// 执行成功后把机器绑定到集群 slug，供部署向导后续扩容/清理复用。
+	// 扩容任务自身的 slug 只是任务唯一标识，机器应绑定到目标 K8s 集群的 slug。
+	bindingSlug := strOf(row["slug"])
+	if isAddTask {
+		bindingSlug = clusterSlug
+	}
 	for _, n := range nodes {
 		_, _ = ops.Exec(`UPDATE biz_k8s_machine SET roles=$1::jsonb, cluster_name=$2,
 			status=CASE WHEN status='disabled' THEN status ELSE 'available' END WHERE id=$3`,
-			strOf(n["roles"]), strOf(row["slug"]), intOf(n["machine_id"]))
+			strOf(n["roles"]), bindingSlug, intOf(n["machine_id"]))
 	}
 	finishDeployment(id, true, "部署任务执行成功")
+}
+
+// clusterExecHost 选择执行 kubeasz add-node/add-master 的命令入口：
+// 1) 该集群登记的 deployer 机器（ALI3FS 中即持有 kubeasz 的平台机）；
+// 2) 环境变量 KUBEASZ_EXEC_HOST 指定的主机；
+// 3) 集群中的 master 机器（向后兼容）。
+// 返回的 password 可能为空，此时 sshRunCommand 会尝试使用默认私钥。
+func clusterExecHost(clusterSlug string) (string, int64, string, string, error) {
+	if clusterSlug == "" {
+		return "", 0, "", "", fmt.Errorf("集群 slug 为空，无法定位执行机")
+	}
+	if host := strings.TrimSpace(os.Getenv("KUBEASZ_EXEC_HOST")); host != "" {
+		user := strings.TrimSpace(os.Getenv("KUBEASZ_EXEC_USER"))
+		if user == "" {
+			user = "root"
+		}
+		port := int64(22)
+		if p := int64OfAny(os.Getenv("KUBEASZ_EXEC_PORT")); p > 0 {
+			port = p
+		}
+		return host, port, user, "", nil
+	}
+	rows, err := ops.List(`SELECT id, ip_address, ssh_port, ssh_user FROM biz_k8s_machine
+		WHERE cluster_name = ? AND status <> 'disabled' AND roles @> '["deployer"]'
+		ORDER BY CASE status WHEN 'available' THEN 0 ELSE 1 END, id LIMIT 1`, clusterSlug)
+	if err != nil {
+		return "", 0, "", "", err
+	}
+	if len(rows) > 0 {
+		machineID := intOf(rows[0]["id"])
+		machine, err := machineDB.GetMachine(machineID)
+		if err != nil {
+			return "", 0, "", "", err
+		}
+		if machine == nil {
+			return "", 0, "", "", fmt.Errorf("集群 %s 的 deployer 机器（ID %d）不存在", clusterSlug, machineID)
+		}
+		return machine.IPAddress, machine.SSHPort, machine.SSHUser, "", nil
+	}
+	return clusterMasterSSH(clusterSlug)
+}
+
+// clusterMasterSSH 选出一台 master 作为执行 kubeasz 的命令入口。
+// 扩容必须复用已有集群的 kubeasz 工作区，不能在新节点上执行。
+func clusterMasterSSH(clusterSlug string) (string, int64, string, string, error) {
+	rows, err := ops.List(`SELECT id, ip_address, ssh_port, ssh_user FROM biz_k8s_machine
+		WHERE cluster_name = ? AND status <> 'disabled' AND roles @> '["master"]'
+		ORDER BY CASE status WHEN 'available' THEN 0 ELSE 1 END, id LIMIT 1`, clusterSlug)
+	if err != nil {
+		return "", 0, "", "", err
+	}
+	if len(rows) == 0 {
+		return "", 0, "", "", fmt.Errorf("集群 %s 没有登记 master 机器，无法执行扩容；请先在机器台账绑定 master", clusterSlug)
+	}
+	machineID := intOf(rows[0]["id"])
+	machine, err := machineDB.GetMachine(machineID)
+	if err != nil {
+		return "", 0, "", "", err
+	}
+	if machine == nil {
+		return "", 0, "", "", fmt.Errorf("集群 %s 的 master 机器（ID %d）不存在", clusterSlug, machineID)
+	}
+	password := cipherForRead().Decrypt(machine.EncryptedPassword)
+	return machine.IPAddress, machine.SSHPort, machine.SSHUser, password, nil
+}
+
+// k8sNodeNamePattern 是 kubeasz/Kubernetes 节点名的安全字符集。
+var k8sNodeNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
+
+// addNodeCommand 生成在 master 上执行的 ezctl add-node/add-master 命令。
+// 环境变量可整体覆盖命令模板，支持 {root} {cluster} {ip} {node_name} {command} 占位符。
+func addNodeCommand(envKey, root, clusterSlug, ip, nodeName, commandName string) string {
+	name := strings.TrimSpace(nodeName)
+	if name != "" && !k8sNodeNamePattern.MatchString(name) {
+		name = ""
+	}
+	if tpl := strings.TrimSpace(os.Getenv(envKey)); tpl != "" {
+		replacer := strings.NewReplacer(
+			"{root}", root,
+			"{cluster}", clusterSlug,
+			"{ip}", ip,
+			"{node_name}", name,
+			"{command}", commandName,
+		)
+		return replacer.Replace(tpl)
+	}
+	command := fmt.Sprintf("cd %s && ./ezctl %s %s %s",
+		shellQuote(root), commandName, shellQuote(clusterSlug), shellQuote(ip))
+	// ezctl 会把第 4 个参数原样写入 inventory 的节点行；必须是 k8s_nodename=<name>
+	// 形式的 host var，不能是裸节点名，否则 Ansible 会把它当成非法 host 变量。
+	if name != "" {
+		command += " k8s_nodename=" + name
+	}
+	return command
+}
+
+// shellQuote 仅在必要时加单引号，避免路径/参数中的空白与特殊字符被 shell 解释。
+func shellQuote(value string) string {
+	if regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`).MatchString(value) {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 func defaultString(v, fallback string) string {
