@@ -50,7 +50,15 @@
    ```
 
 3. **3FS 管理容器**：命名空间默认 `3fs`，Pod 默认 `admin-cli-3fs`，配置文件默认 `/etc/3fs/admin_cli.toml`，集群 ID 默认 `containerized`。均可在「集群接入 → 编辑」中修改。
-4. **权限**：写入接口要求权限码 `system:fs3:manage`；管理员角色持有 `*` 通配权限。只读接口仅要求登录。
+4. **安装向导资源（charts/manifests）**：后端容器需能访问 `/app/charts/3fs`（chart + manifests）。镜像内不含该目录，须以只读卷挂载宿主机发布目录（`docker-compose.yml`）：
+
+   ```yaml
+       volumes:
+         - /data/opic/techbase-release/charts:/app/charts:ro
+   ```
+
+   缺失时「安装计划」返回 `chart_available=false` / `manifests_available=false` 且 `manual=true`；把文件手工 `docker cp` 进容器是不可靠的（容器重建即丢失，2026-12-09 曾因此回退）。
+5. **权限**：写入接口要求权限码 `system:fs3:manage`；管理员角色持有 `*` 通配权限。只读接口仅要求登录。
 
 > kubeconfig 也可通过「纳管集群」表单上传，使用 K8s 域同一个 Fernet `SECRET_KEY` 加密后存入 `biz_fs3_cluster.kubeconfig_encrypted`；磁盘路径优先于密文。
 
