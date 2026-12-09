@@ -141,12 +141,70 @@
 - **磁盘重建**：`create-targets --node-id <node> --disk-index <n> --allow-existing-target`；新建用不带 `--allow-existing-target` 的版本。
 - **存储池**：当前设计为「登记已有链式表」，不通过 admin_cli 创建链式表（避免影响在线集群）；页面同时展示链式表只读快照，可直接「登记为存储池」。
 
+### 7.1 全生命周期操作（高危，需二次确认）
+
+| 操作 | 执行链路 | 二次确认 |
+|---|---|---|
+| 加入节点 | `register-node <id> <TYPE>`，可选创建 K8s `add_worker` 扩容任务 | 填写节点 ID |
+| 销毁节点 | 驱逐该节点 target → `unregister-node` → 可选 `kubectl drain/delete node` | 再次输入节点 ID；MGMTD 节点禁止直接销毁 |
+| 磁盘格式化 | storage Pod 内 `mkfs` + `mount` → 自动补齐 chain table（`update-chain --mode add`）→ `create-targets` | 再次输入设备路径；已挂载到目标路径时跳过 mkfs |
+| 销毁存储池 | 按 `FS3_DROP_CHAIN_TABLE_CMD` 清理 chain table → 删除平台元数据 | 再次输入存储池名称；同 chain table 被其他池引用时拒绝 |
+
+K8s 扩容任务复用已有集群的 kubeasz 工作区，在集群 master 上执行：
+
+```bash
+# 追加的节点名必须写成 k8s_nodename=<name> 形式的 Ansible host var；
+# ezctl 会把第 4 个参数原样写入 inventory 的节点行。
+./ezctl add-node <cluster> <node_ip> [k8s_nodename=<name>]
+./ezctl add-master <cluster> <node_ip> [k8s_nodename=<name>]
+```
+
+- 任务类型 `add_worker` / `add_master` 由 `biz_k8s_deployment.task_type` 区分；`cluster_id` 指向目标 K8s 集群，任务自身的 `slug` 仅用于唯一性。
+- 执行机优先选择集群中角色含 `deployer` 的机器（如 ALI3FS 中持有 kubeasz 的平台机），其次回退到 `master`；密码为空时会尝试默认私钥 `KUBEASZ_SSH_KEY_PATH`（默认 `/root/.ssh/id_rsa`）。
+- `KUBEASZ_ROOT` 默认 `/opt/kubeasz`，ALI3FS 等环境中需配置为 `/etc/kubeasz`。
+- 可用 `KUBEASZ_ADD_NODE_CMD` / `KUBEASZ_ADD_MASTER_CMD` 覆盖命令模板，占位符：`{root}` `{cluster}` `{ip}` `{node_name}` `{command}`。
+- add-node/add-master 执行时间可能超过 10 分钟，代码已把超时放宽到 30 分钟。
+- **ALI3FS 主机名约束**：158/157 同时是 DRBD `nfsdata` 的节点，DRBD 配置按 `on ali158` / `on ali157` 定义。kubeasz 的 `ENABLE_SETTING_HOSTNAME` 必须保持 `false`（`/etc/kubeasz/clusters/<cluster>/config.yml`），否则 add-node 会把主机名改成 `k8s-<ip>`，`drbdadm status nfsdata` 报 `'nfsdata' not defined in your config`，keepalived 进入 FAULT 并 stop NFS-Ganesha、卸载 `/srv/nfs/harbor`，Harbor registry 随即 502；同时 `mount` 会卡在不可达的 NFS fstab 项上，使 kubelet 的 `ExecStartPre=/bin/mount -o remount,rw /sys/fs/cgroup` 超时，表现为 `ezctl add-node` 在 kubelet 启动阶段失败。
+- 若主机名已被改写：先 `hostnamectl set-hostname ali158`，确认 `drbdadm status nfsdata` 为 Primary，`mount /dev/drbd0 /srv/nfs/harbor`，再启动 `nfs-ganesha` 与 `keepalived`，最后重跑完整的 `ezctl add-node`。
+- **157/158 叠加 Harbor/DRBD 时的 containerd 隔离（2026-12-09 157 扩容实测）**：kubeasz `containerd` 角色默认覆盖 `/etc/containerd/config.toml` 与 `containerd.service`，会接管 Docker 在用的 containerd（`/var/lib/containerd` + `/run/containerd`）。ezctl 不支持把额外参数传成 Ansible extra vars（第 4 个参数只会写进 inventory 节点行，被 config.yml 的 extra vars 覆盖）。保护 Docker 的做法是绕过 ezctl 直接跑 playbook 并追加隔离覆盖：
+  ```bash
+  cd /etc/kubeasz
+  grep -q '^10.0.0.57' clusters/opic-uat-k8s/hosts || sed -i '/\[kube_node/a 10.0.0.57' clusters/opic-uat-k8s/hosts
+  ansible-playbook -i clusters/opic-uat-k8s/hosts playbooks/22.addnode.yml \
+    -e NODE_TO_ADD=10.0.0.57 -e @clusters/opic-uat-k8s/config.yml \
+    -e CONTAINERD_ROOT_DIR=/var/lib/k8s-containerd \
+    -e CONTAINERD_STATE_DIR=/run/k8s-containerd \
+    -e CONTAINERD_CONFIG_DIR=/etc/k8s-containerd \
+    -e CONTAINERD_SERVICE_NAME=containerd-k8s.service
+  ```
+  这样 kubelet/crictl 走 `/run/k8s-containerd/containerd.sock`，Docker 继续用原 containerd。镜像可提前用 `/etc/kubeasz/bin/containerd-bin/ctr --address /run/k8s-containerd/containerd.sock -n k8s.io images import` 预灌（pause/cilium/node-local-dns/fuse/promtail/node-exporter）。注意 inventory 节点行不要带 `CONTAINERD_*=` 内联变量（不生效且易误导）。
+- **157 特有坑**：系统 nginx 缺 stream 模块时 `kube-lb` 起不来（`unknown directive "stream"`），`dnf install -y nginx-mod-stream-1:1.24.0-3.0.1.2.al8.1`（与已装 nginx 同版本）；157 的 erdma 在容器内查询 GID 失败（`can't set zone by IP` / `query GID failed`），`fuse-3fs`/`storage-3fs` 无法在 157 运行，节点加 taint `opic.local/role=infra:NoSchedule` 防止 3FS 与业务负载调度上去；157 的 Redis 容器若缺失会导致 Harbor 502（`docker compose -f /opt/opic/ha-stack/redis/docker-compose.yml up -d` 恢复，158/159 为 replicaof 157）。
+- 加入 STORAGE 节点后，目前需要手动扩容 `storage-3fs` StatefulSet 并在节点上准备好 `/mnt/data0`（以及 `/mnt/data1`）。注意 `create-targets` 只会遍历**已存在于 chain table/routing info** 的 target：新节点/新磁盘必须先 `update-chain --mode add <chainId> <targetId>` 把 target 加入对应 chain，再执行 `create-targets --node-id <id> --disk-index <n> --allow-existing-target`。平台已在「磁盘格式化 / 重建 target」中自动完成这一步：按 `((prefix*1e6+nodeId)*1000+(diskIndex+1))*100+(targetIndex+1)` 生成标准 target ID，跳过已含该节点副本的 chain，并从该磁盘已用序号之后继续分配；重复执行时已加入的 chain 会被幂等跳过。
+- 上游 3FS admin_cli 没有原生的 chain table 删除命令。销毁已绑定 chain table 的存储池时，必须配置 `FS3_DROP_CHAIN_TABLE_CMD`（占位符：`{chain_table_id}` `{version}` `{pool_name}`）；未配置会拒绝销毁，此时只能使用「删除」接口移除平台登记。执行器有两种：
+  - 默认：命令作为 admin_cli 子命令经 stdin 执行；
+  - 配置 `FS3_DROP_CHAIN_TABLE_POD` 后：命令在该 Pod 内以 `sh -c` 执行（`{pool_name}` 额外要求严格白名单 `[A-Za-z0-9_.-]`，防止命令注入）。返回输出包含 `DROP_CHAIN_TABLE_FAILED` / `unsupported_id` / `encounter error` 时视为失败并回滚中止。
+- ALI3FS 环境的实际配置（docker-compose 注入到后端容器）：
+  - `FS3_DROP_CHAIN_TABLE_POD=fdb-meta-3fs-log-26749`（fdbcli 所在 Pod；Pod 重建后名字变化需同步更新）。
+  - `FS3_DROP_CHAIN_TABLE_CMD`：用 `clearrange` 精确清除 FDB key。key 编码为 `CHIT` + 小端 uint32(tableId) + 小端 uint32(version)；由于 argv 无法携带 NUL 字节，命令按 tableId 的单字节前缀构造区间 `[CHIT+chr(id), CHIT+chr(id+1))`，仅支持 id 1–254（超出直接失败）。模板：`i={chain_table_id}; if [ "$i" -lt 1 ] || [ "$i" -gt 254 ]; then echo DROP_CHAIN_TABLE_FAILED_UNSUPPORTED_ID; exit 1; fi; A="CHIT$(printf "\x$(printf %02x "$i")")"; B="CHIT$(printf "\x$(printf %02x $((i+1)))")"; fdbcli --exec "writemode on; clearrange \"$A\" \"$B\"" && echo DROP_CHAIN_TABLE_OK || echo DROP_CHAIN_TABLE_FAILED`。
+  - mgmtd 内存中仍保留该 chain table（FDB 已删，后台任务不会全量回写），需逐个删除 `mgmtd-3fs` Pod 使其从 FDB 重载后彻底消失；首次删除后 standby 可能短暂连旧主 IP 心跳失败，再删一次即可恢复。验证：`list-chain-tables` 不再列出该表。
+  - 执行细节：pod 执行器走 `kubectl exec -i` 且显式关闭 stdin（EOF）；命令超时 120s，失败自动重试一次（clearrange 幂等）。FDB 协调器瞬时不可达（如 master-02 fdb Pod OOM 抖动期间）会自动度过。
+- 磁盘格式化使用 `FS3_STORAGE_POD_LABEL`（默认 `app.kubernetes.io/component=storage`）定位 storage Pod，标签不匹配时会退回按 Pod 名称匹配。
+
+以上环境变量通过服务端进程环境（Docker Compose / systemd）配置，修改后需重启服务。
+
 所有维护操作写入 `biz_fs3_operation_audit`，并在成功路径触发一次全量同步。
+
+### 7.2 演练记录（2026-12-09，ALI3FS）
+
+1. **存储池销毁演练**：`upload-chain-table 99`（复制表 3 的 24 条链，RF1）→ API 登记 `drill-pool-99`（id=3）→ 错误确认名被拒（审计 64）→ 正确确认名销毁成功（审计 65，executor=`pod:fdb-meta-3fs-log-26749`，FDB `clearrange CHITc CHITd` 提交）→ 平台元数据删除、FDB key 清除 → 逐个删除 `mgmtd-3fs` Pod 重载后 `list-chain-tables` 不再包含 99。验证期间 168 个 target 全程 `SERVING/UPTODATE`。
+2. **元数据对账**：`stage-pool` / `sz-bl-kvcache-ha` 登记的 `replica_count=2` 与实际链副本数不符，已按 chain table 1 实际值修正为 3。
+3. **节点扩容**：worker-157 经隔离 containerd 方案完整加入（部署记录 `aw-6-157manual09dec`），详见上文 157/158 专项说明。
+4. **环境事故（进行中）**：18:30 起 master-02 上 fdb/meta Pod cgroup OOM（2Gi limit）导致 FDB 协调器与 mgmtd lease 间歇抖动（`RoutingInfoNotReady`、销毁命令超时）；后端已加 120s 超时+重试与稳定窗口等待（回归脚本 `--drill` 自动等待 180s 稳定窗口）。根治需环境侧提升 fdb/meta Pod 内存 limit 并将 vLLM 类大内存负载与控制面隔离。
 
 ## 8. 部署与验证
 
 ```bash
-# 1) 迁移（启动时自动执行，确认版本为 19）
+# 1) 迁移（启动时自动执行，确认版本为 20）
 psql -h <db> -U postgres -d opic -c \
   "select version_id from otechbase.goose_db_version order by version_id desc limit 1;"
 
