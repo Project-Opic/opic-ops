@@ -125,6 +125,9 @@ psql ... "select max(version_id) from otechbase.goose_db_version"  # 20
 - 全链路演练（16:47 稳定窗口）：chain table 99 创建 → 登记 → 错误确认名拒绝（审计）→ 销毁（fdbcli clearrange 提交，executor=pod:*）→ 平台元数据/FDB/mgmmtd 三层验证干净 → 168 target 无损。
 - 环境抖动期（18:30 后 FDB OOM 顽疾加剧）：用例被间歇阻塞；本次已加超时重试与稳定窗口等待，恢复后重跑脚本即可。
 
+浏览器全功能回归（26 用例，每步截图）见 **docs/test-reports/fs3-browser-2026-12-09/report.md**：
+Playwright 驱动 Chromium（headless_shell）执行 13 个 UI 用例 + 13 个 API 用例（API 请求/响应渲染为证据页后截图），26/26 通过、33 步全部留存截图；运行入口 `tests/e2e/fs3_full_browser_test.py`。
+
 ## 6. 故障案例库（本次真实踩坑，培训重点）
 
 | # | 现象 | 根因 | 处置 |
@@ -138,6 +141,8 @@ psql ... "select max(version_id) from otechbase.goose_db_version"  # 20
 | 7 | 平台 drop 命令 kubectl exec 挂起超时 | exec 不带 `-i` 且 stdin 继承不确定；远端 fdbcli/sh 等 stdin EOF 才退出 | `execPodTimeout` 补 `-i`；`runTimeout` 始终显式 stdin（空=EOF） |
 | 8 | 销毁/校验间歇超时、`RoutingInfoNotReady` | master-02 fdb/meta Pod cgroup OOM（2Gi limit）→ 协调器抖动 → mgmtd lease 切换 | 后端重试+120s；环境侧建议升 limit/降载（测试报告第五节） |
 | 9 | mgmtd bounce 后 standby `HEARTBEAT_FAILED` | standby 仍连旧主 Pod IP | 再删一次 standby Pod 即恢复（lease 重新发现） |
+| 10 | 后端重建后安装向导「chart/manifests 不可用」 | `/app/charts/3fs` 是历史手工 `docker cp` 进容器的，重建即丢失 | compose 挂载 `/data/opic/techbase-release/charts:/app/charts:ro`（备份 `.bak-b4charts`）；容器内手工改动一律视为易失 |
+| 11 | 长会话浏览器自动化随机卡死 | 同一 Page 连续十余个整页截图后渲染进程偶发失联 | 每 ~7 个用例重建 Page（`ctx.new_page()`）；脚本内所有等待用显式超时 |
 
 ## 7. 运维速查
 
