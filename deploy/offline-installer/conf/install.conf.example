@@ -1,0 +1,30 @@
+# 3FS 离线安装配置文件
+# 复制为 conf/install.conf 后按需修改；所有项均有默认值。
+
+# ---- 集群标识 ----
+CLUSTER_ID=containerized          # 3FS 逻辑集群 ID（admin_cli --config.cluster_id）
+
+# ---- K8s 命名空间与 release ----
+NAMESPACE=3fs                     # 3FS 组件命名空间
+RELEASE_NAME=3fs                  # helm release 名
+FDB_NAMESPACE=fdb                 # FDB operator 命名空间（manifest 内固定）
+
+# ---- 镜像（离线介质已预置，imagePullPolicy=IfNotPresent，无需可达仓库）----
+IMAGE_3FS_PREFIX=registry.opic-dev.ccoe.vip:18700/opic   # 3FS 镜像前缀（写死在镜像 tar 内）
+IMAGE_TAG=oe-487d710                                       # 3FS 镜像 tag
+IMAGE_FDB_PREFIX=foundationdb                              # FDB 镜像前缀（仅预检展示用）
+
+# ---- 数据盘与放置策略 ----
+DATA_MOUNTS="/mnt/data0 /mnt/data1"   # 每存储节点挂载点（预检用）
+STORAGE_NODES=3                       # storage StatefulSet 副本数（= 存储节点数）
+DISKS_PER_NODE=2                      # 每节点数据盘数
+REPLICATION_FACTOR=2                  # 存储副本数（3 节点取 2，允许单节点故障）
+MIN_TARGETS_PER_DISK=16
+STRIPE_SIZE=16
+
+# ---- 节点 SSH（镜像导入 + 节点级预检需要；留空则输出手工操作指引）----
+NODE_SSH_USER=root
+NODE_SSH_KEY=/root/.ssh/id_rsa
+
+# ---- kubeconfig ----
+# KUBECONFIG=$HOME/.kube/config
