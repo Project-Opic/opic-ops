@@ -23,6 +23,9 @@ mkdir -p "$MEDIA/charts"
 cp -r /data/opic/techbase-release/charts/3fs "$MEDIA/charts/3fs"
 
 echo "==> 拉取 3FS 镜像（Harbor，失败自动重试 5 次）"
+# 注意：registry.opic-dev.ccoe.vip 在内网 DNS 有多条 A 记录（157/158/159），
+# Harbor 仅部署在 157 —— 必须先在构建机 /etc/hosts 固定，否则 token 请求被轮询到无 Harbor 节点超时。
+grep -q "registry.opic-dev.ccoe.vip" /etc/hosts || echo "10.26.8.157 registry.opic-dev.ccoe.vip" >> /etc/hosts
 pull_retry() { local i; for i in 1 2 3 4 5; do docker pull "$1" && return 0; echo "retry $i: $1"; sleep 5; done; return 1; }
 for img in 3fs-mgmtd 3fs-meta 3fs-storage 3fs-fuse 3fs-admin-cli; do
   pull_retry "$HARBOR/opic/$img:$TAG"

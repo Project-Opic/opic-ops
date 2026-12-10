@@ -46,8 +46,11 @@ mgmtd 将 chain table 存于 FoundationDB：key = `CHIT` + 小端 uint32(tableId
 fdb/meta Pod limit 仅 2Gi，内存紧张时 cgroup OOM（exit 137）→ 协调器抖动 → mgmtd lease 切换 → `RoutingInfoNotReady`。处置：
 1. 大内存负载（如 vLLM）迁出 master；2) fdb Pod limit 提至 4Gi（先确认节点余量）或给 fdbserver 设 `--memory`；3) meta Pod 内存增长单独排查；4) 恢复窗口内重试失败操作（平台销毁命令已带 120s 超时+重试）。
 
-## Q9 Harbor 间歇 502 影响什么？
-镜像分发与 `docker pull`。缓解：节点预置镜像（离线介质方案不受影响）；Harbor 自身依赖 Redis sentinel（157 master）+ NFS/DRBD，恢复顺序见 FS3-STORAGE.md §7.1 案例。
+## Q9 Harbor 间歇 502 / `docker pull` 报 `Client.Timeout exceeded while awaiting headers`？
+排查顺序：
+1. **DNS 多 A 记录轮询**：`getent hosts registry.opic-dev.ccoe.vip` 若返回多个 IP 而 Harbor 只部署在其中一台（本环境 157/158/159 三条 A 记录指向同一 Harbor 域名），连接会 2/3 概率打到无 Harbor 的节点。在执行机 `/etc/hosts` 固定 `10.26.8.157 registry.opic-dev.ccoe.vip` 即可（2026-12-10 介质构建时实测根治）。
+2. Harbor core 健康：`curl -sk https://<harbor>/api/v2.0/health`；core 日志报 `failed to connect to ... harbor_db` 说明 PG 连接抖动。
+3. Harbor 自身依赖 Redis sentinel（157 master）+ NFS/DRBD，恢复顺序见 FS3-STORAGE.md §7.1。
 
 ## Q10 后端容器重建后安装向导提示「chart/manifests 不可用」？
 `/app/charts/3fs` 不在镜像内，必须只读卷挂载（如 `/data/opic/techbase-release/charts:/app/charts:ro`）。**禁止**手工 `docker cp`（重建即丢失）。预检会检查介质完整性，部署侧参照 INSTALL.md §7。
