@@ -1,0 +1,41 @@
+sections: [hero, cards, cta]
+
+hero:
+  align: center
+  eyebrow: 'OPIC 技术底座 · 第一能力中心'
+  title_lines:
+    - words: [{ text: '一个底座，' }]
+    - words: [{ text: '把平台横向能力做扎实。' }]
+  lead: '账号权限、审计、监控、流程编排、K8s/机器与 3FS 管理；一套 service 层同时服务 REST、前端与 MCP。'
+  actions:
+    - { label: '阅读文档', url: docs/, icon: fa-solid fa-book, style: primary }
+    - { label: '查看架构决策', url: design/, icon: fa-solid fa-code-branch, style: ghost }
+
+cards:
+  eyebrow: 工程资产
+  title: '底座文档与工程资产'
+  columns: 4
+  items:
+    - title: '文档'
+      desc: '定位、快速开始、架构、部署、运维、API 与 FAQ。'
+      icon: fa-solid fa-book-open
+      url: docs/
+    - title: '设计'
+      desc: 'ADR：MCP 直连、K8s 客户端与统一契约。'
+      icon: fa-solid fa-code-branch
+      url: design/
+    - title: '贡献'
+      desc: 'SDD 工作流与两层工作记忆规范。'
+      icon: fa-solid fa-people-group
+      url: contribute/
+    - title: '博客'
+      desc: '发布公告与工程动态。'
+      icon: fa-solid fa-pen-nib
+      url: blog/
+
+cta:
+  title: '从 `make dev` 开始，十分钟跑起底座。'
+  text: 'Go 后端 + React 双界面 + MCP Server；启动自动迁移与种子，默认账号 admin/admin123。'
+  label: '快速开始'
+  url: docs/quickstart/
+  style: primary
