@@ -1,3 +1,6 @@
+> 📚 **完整工程文档 / Documentation**: <https://project-opic.github.io/opic-ops/>  
+> 文档驱动开发（SDD）：开工先读 [`AGENTS.md`](AGENTS.md)，需求与设计见 [`docs/specs/`](docs/specs/)。
+
 # opic-techbase
 
 > English: [README.md](README.md)
